@@ -2,12 +2,12 @@ from olexFunctions import OlexFunctions
 OV = OlexFunctions()
 
 import os
+import sys
 import olex
 import olx
 import olex_gui
 
 import time
-import json
 import uuid
 import re
 import html as html_lib
@@ -56,7 +56,6 @@ class TimerPlus(PT):
     self.p_img = p_img
     self.deal_with_phil(operation='read')
     # Initialize per-molecule timing system
-    self.timing_data_file = os.path.join(instance_path, 'TimerPlus_history.json')
     self.molecule_timings = self.load_timing_data()
     self._history_search_term = ""  # For filtering in history popup
     self._history_modal_open = False
@@ -64,7 +63,8 @@ class TimerPlus(PT):
     self.current_start_time = None
     self.current_idle_start = None
     self._last_auto_save = time.time()
-    self._save_interval = 10  # Auto-save every 10 seconds
+    self._save_interval = 60  # Auto-save at most once a minute, not while idle
+    self._activity_interval = 10  # Seconds between activity samples; each one writes to the Olex2 log
     self._session_refine_time = 0.0  # refine time accumulated since last save
     self._orig_refine_run = None
     self._registered_refine_listeners = False
@@ -74,6 +74,8 @@ class TimerPlus(PT):
     self._refresh_active = False
     self._idle_seconds = 0.0
     self._idle_last_update = time.time()
+    self._last_activity_time = time.time()
+    self._idle_grace = float(OV.GetParam('TimerPlus.idle_grace', 60.0) or 60.0)
     self._last_mouse_pos = None
     self._mouse_sample_initialized = False
     self._activity_tracking_active = False
@@ -102,6 +104,10 @@ class TimerPlus(PT):
     OV.registerFunction(self._retry_nospher,True,self.p_name)
     OV.registerFunction(self.getPublicationContact, True, self.p_name)
     OV.registerFunction(self.show_history, True, self.p_name)
+    OV.registerFunction(self.get_person_items, True, self.p_name)
+    OV.registerFunction(self.set_person_filter, True, self.p_name)
+    OV.registerFunction(self._reopen_history, True, self.p_name)
+    OV.registerFunction(self.get_person_filter, True, self.p_name)
     OV.registerFunction(self.edit_history, True, self.p_name)
     OV.registerFunction(self.get_timing_edit_form, True, self.p_name)
     OV.registerFunction(self.update_history, True, self.p_name)
@@ -140,16 +146,171 @@ class TimerPlus(PT):
 
   # _patch_multiple_dataset removed — optional GUI badge feature disabled
 
-  def load_timing_data(self):
-    """Load timing history from JSON file"""
+  # Columns of the timerplus table, in order; 'name' is the primary key.
+  _DB_FIELDS = ('uuid', 'sNum', 'base_sNum', 'sNumPath', 'filepath', 'data_block',
+                'total_work_time', 'total_idle_time', 'total_refine_time', 'total_run_time',
+                'last_updated', 'comment', 'manually_edited_times', 'last_nospher_mtime')
+  _DB_REAL = ('total_work_time', 'total_idle_time', 'total_refine_time', 'total_run_time',
+              'last_nospher_mtime')
+  _DB_USER = ('id', 'displayname', 'email', 'affiliationid', 'source')
+
+  _DB_COLS = ('name',) + _DB_FIELDS + tuple('user_' + f for f in _DB_USER)
+
+  def _db(self):
+    """Connection to the Olex2 user database (shared with persons etc.),
+    with the timerplus table created if needed."""
+    import userDictionaries
+    conn = userDictionaries.DBConnection().conn
+    if not getattr(TimerPlus, '_db_table_ready', False):
+      cols = ['name TEXT PRIMARY KEY']
+      for f in self._DB_FIELDS:
+        cols.append('%s %s' % (f, 'REAL' if f in self._DB_REAL else 'TEXT'))
+      for f in self._DB_USER:
+        cols.append('user_%s TEXT' % f)
+      conn.execute("CREATE TABLE IF NOT EXISTS timerplus (%s)" % ', '.join(cols))
+      conn.execute("""CREATE TABLE IF NOT EXISTS timerplus_person (
+        person_key TEXT NOT NULL, name TEXT NOT NULL, person_id TEXT, displayname TEXT,
+        work REAL DEFAULT 0, idle REAL DEFAULT 0, refine REAL DEFAULT 0, run REAL DEFAULT 0,
+        last_updated TEXT, PRIMARY KEY (person_key, name))""")
+      self._seed_person_table(conn)
+      conn.commit()
+      TimerPlus._db_table_ready = True
+    return conn
+
+  def _seed_person_table(self, conn):
+    """Seed per-person times from the per-structure records while the person table is empty."""
+    if not conn.execute("SELECT 1 FROM timerplus_person LIMIT 1").fetchone():
+      conn.execute("""INSERT OR IGNORE INTO timerplus_person
+        SELECT COALESCE(NULLIF(user_id, ''), NULLIF(user_displayname, ''), 'Unknown'), name,
+               user_id, user_displayname, total_work_time, total_idle_time,
+               total_refine_time, total_run_time, last_updated FROM timerplus""")
+
+  def _add_person_time(self, mol_name, user, work, idle, refine, run):
+    """Add a time increment to the person who did the work on a structure."""
+    user = user or {}
+    pid = user.get('id')
+    pid = None if pid in (None, '') else str(pid)
+    dname = user.get('displayname') or None
+    key = pid or dname or 'Unknown'
+    conn = self._db()
+    conn.execute("""INSERT INTO timerplus_person
+      (person_key, name, person_id, displayname, work, idle, refine, run, last_updated)
+      VALUES (?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(person_key, name) DO UPDATE SET
+        work = work + excluded.work, idle = idle + excluded.idle,
+        refine = refine + excluded.refine, run = run + excluded.run,
+        displayname = COALESCE(excluded.displayname, displayname),
+        last_updated = excluded.last_updated""",
+      (key, mol_name, pid, dname, work, idle, refine, run, time.strftime('%Y-%m-%d %H:%M:%S')))
+    conn.commit()
+
+  def get_person_items(self):
+    """Combo items 'name<-key;...' for the persons popup, first entry = everyone."""
+    items = ['All persons<-']
     try:
-      if os.path.exists(self.timing_data_file):
-        with open(self.timing_data_file, 'r') as f:
-          return json.load(f)
-      else:
-        return {}
-    except:
+      rows = self._db().execute("""
+        SELECT t.person_key, COALESCE(NULLIF(TRIM(COALESCE(p.firstname,'') || ' ' || COALESCE(p.lastname,'')), ''),
+                                      MAX(t.displayname), t.person_key)
+        FROM timerplus_person t LEFT JOIN person p ON CAST(t.person_id AS INTEGER) = p.id
+        GROUP BY t.person_key ORDER BY 2 COLLATE NOCASE""").fetchall()
+      for key, who in rows:
+        items.append('%s<-%s' % (str(who).replace(';', ',').replace('<-', ' '), str(key).replace(';', ',')))
+    except Exception as e:
+      print("TimerPlus: could not list persons: %s" % e)
+    return ';'.join(items)
+
+  def set_person_filter(self, person_key=''):
+    """Filter the history popup to one person ('' = everyone) and reopen it."""
+    self._person_filter = str(person_key or '').strip()
+    try:
+      olx.html.Update('TimerPlus_history')
+      return
+    except Exception:
+      pass
+    if OV.IsPopup('TimerPlus_history'):
+      OV.EndModal('TimerPlus_history', 0)
+    olx.Schedule(1, "spy.TimerPlus._reopen_history()")
+
+  def get_person_filter(self):
+    return getattr(self, '_person_filter', '')
+
+  def _reopen_history(self):
+    if self._history_modal_open:
+      olx.Schedule(1, "spy.TimerPlus._reopen_history()")
+      return
+    self.show_history()
+
+  def _rec_to_row(self, name, rec):
+    user = rec.get('user') or {}
+    row = [name]
+    for f in self._DB_FIELDS:
+      v = rec.get(f)
+      row.append(None if v is None else (float(v) if f in self._DB_REAL else str(v)))
+    for f in self._DB_USER:
+      v = user.get(f)
+      row.append(None if v is None else str(v))
+    return tuple(row)
+
+  def _row_to_rec(self, row):
+    rec = {}
+    n = len(self._DB_FIELDS)
+    for f, v in zip(self._DB_FIELDS, row[1:1 + n]):
+      if v is None:
+        continue
+      if f == 'data_block':
+        try:
+          v = int(v)
+        except Exception:
+          continue
+      elif f == 'manually_edited_times':
+        v = str(v) in ('True', '1')
+      rec[f] = v
+    user = {f: v for f, v in zip(self._DB_USER, row[1 + n:1 + n + len(self._DB_USER)]) if v is not None}
+    if 'affiliationid' in user:
+      try:
+        user['affiliationid'] = int(user['affiliationid'])
+      except Exception:
+        pass
+    if 'id' in user:
+      try:
+        user['id'] = int(user['id'])
+      except Exception:
+        pass
+    rec['user'] = user
+    for f in ('total_work_time', 'total_idle_time', 'total_refine_time', 'total_run_time'):
+      rec.setdefault(f, 0.0)
+    return rec
+
+  def load_timing_data(self):
+    """Load timing history from the Olex2 database."""
+    try:
+      conn = self._db()
+      rows = conn.execute("SELECT %s FROM timerplus" % ', '.join(self._DB_COLS)).fetchall()
+      self._db_rows = {r[0]: tuple(r) for r in rows}
+      return {r[0]: self._row_to_rec(r) for r in rows}
+    except Exception as e:
+      print("TimerPlus: could not load timing data from the database: %s" % e)
       return {}
+
+  def _save_to_db(self, timings):
+    """Write changed records to the database and remove deleted/renamed ones."""
+    conn = self._db()
+    cached = self.__dict__.setdefault('_db_rows', {})
+    sql = "INSERT OR REPLACE INTO timerplus (%s) VALUES (%s)" % (
+      ', '.join(self._DB_COLS), ','.join('?' * len(self._DB_COLS)))
+    changed = False
+    for name, rec in timings.items():
+      row = self._rec_to_row(name, rec)
+      if cached.get(name) != row:
+        conn.execute(sql, row)
+        cached[name] = row
+        changed = True
+    for name in [n for n in cached if n not in timings]:
+      conn.execute("DELETE FROM timerplus WHERE name = ?", (name,))
+      del cached[name]
+      changed = True
+    if changed:
+      conn.commit()
 
   def _get_user_info(self):
     """Resolve publication contact using: GUI control → params → DB.
@@ -265,14 +426,8 @@ class TimerPlus(PT):
   
   def save_timing_data(self, molecules=None):
     """
-    Save the timing history.
-
-    The central history (DataDir()/TimerPlus_history.json) holds every
-    molecule; each molecule also has its own <name>_timer.json in its
-    structure folder's olex2/ subfolder. Only the per-molecule files of `molecules`
-    are written -- by default just the current molecule: the others have
-    not changed, and rewriting them all (137 molecules in 56 folders, every
-    10 s) changed the modified date of every one of those folders.
+    Save the timing history to the timerplus table of the Olex2 database.
+    Only changed records are written. `molecules` is kept for compatibility.
     """
     try:
       if self.current_molecule in self.molecule_timings:
@@ -280,45 +435,10 @@ class TimerPlus(PT):
     except Exception as e:
       print("TimerPlus: could not resolve user info: %s" % e)
 
-    # Central history: atomic (temp file + rename) -- it lives in DataDir(),
-    # whose date doesn't matter -- and only when its content changed.
     try:
-      text = json.dumps(self.molecule_timings, indent=2, ensure_ascii=False, default=str)
-      if text != getattr(self, '_last_history_text', None):
-        tmp_fn = self.timing_data_file + '.tmp'
-        try:
-          with open(tmp_fn, 'w', encoding='utf-8') as f:
-            f.write(text)
-          try:
-            os.replace(tmp_fn, self.timing_data_file)
-          except Exception:
-            # Fallback to rename if replace not available
-            try:
-              os.remove(self.timing_data_file)
-            except Exception:
-              pass
-            os.rename(tmp_fn, self.timing_data_file)
-          self._last_history_text = text
-        except Exception as e:
-          print("Error saving timing data: %s" % str(e))
-          try:
-            if os.path.exists(tmp_fn):
-              os.remove(tmp_fn)
-          except Exception:
-            pass
+      self._save_to_db(self.molecule_timings)
     except Exception as e:
       print("Error saving timing data: %s" % str(e))
-
-    if molecules is None:
-      molecules = [self.current_molecule]
-    for mol_name in molecules:
-      mol_data = self.molecule_timings.get(mol_name)
-      if mol_data is None:
-        continue
-      try:
-        self._write_molecule_file(mol_name, mol_data)
-      except Exception as e:
-        print("Error saving local timing data for %s: %s" % (mol_name, str(e)))
 
   def _ensure_user_info(self, mol_name, mol_data):
     """Fill in the user of the current molecule if it is still missing."""
@@ -330,46 +450,6 @@ class TimerPlus(PT):
     if ui and (ui.get('displayname') or ui.get('id')):
       mol_data['user'] = ui
 
-  def _molecule_file(self, folder, mol_name):
-    """Path of <name>_timer.json in folder/olex2, or None if that folder
-    does not exist (it is never created here)."""
-    if not folder:
-      return None
-    strdir = os.path.join(folder, 'olex2')
-    if not os.path.isdir(strdir):
-      return None
-    return os.path.join(strdir, '%s_timer.json' % self._sanitize_for_filename(mol_name))
-
-  def _write_molecule_file(self, mol_name, mol_data):
-    """
-    Write <name>_timer.json into the olex2/ subfolder of the molecule's
-    structure folder -- only if its content changed, and in place.
-
-    TimerPlus must never change the modified date of a structure folder.
-    A folder's date changes when a file in it is created, deleted or
-    renamed (not when an existing file is rewritten), so nothing is ever
-    created in the structure folder itself: olex2/ is Olex2's own working
-    folder, which it updates all the time anyway. If there is no olex2/
-    folder, no local file is written (the central history has the data).
-    """
-    fn = self._molecule_file(mol_data.get('sNumPath'), mol_name)
-    if not fn:
-      return
-    text = json.dumps(mol_data, indent=2, ensure_ascii=False, default=str)
-    written = self.__dict__.setdefault('_written_molecule_files', {})
-    if written.get(fn) == text:
-      return
-    if os.path.exists(fn):
-      try:
-        with open(fn, 'r', encoding='utf-8') as f:
-          if f.read() == text:
-            written[fn] = text
-            return
-      except Exception as e:
-        print("TimerPlus: could not read %s: %s" % (fn, e))
-    with open(fn, 'w', encoding='utf-8') as f:
-      f.write(text)
-    written[fn] = text
 
 
   # ------------------------------------------------------------------
@@ -392,12 +472,11 @@ class TimerPlus(PT):
     try:
       self.check_and_switch_molecule()
       self.update_timer_vars(push_controls=True)
-      try:
-        olx.html.Update()
-      except:
-        pass
+      # Redraw once Olex2 has written its own '... is loaded' message, so
+      # that the work time shows in the notification bar straight away.
+      olx.Schedule(2, "spy.TimerPlus.refresh_display()")
     except Exception as e:
-      pass
+      print("TimerPlus: could not handle the opened structure: %s" % e)
 
   def _register_refine_timing(self):
     """Wrap RunRefinementPrg.run so refinement time is captured synchronously.
@@ -432,8 +511,9 @@ class TimerPlus(PT):
         elapsed = 0.0
       self._session_refine_time += elapsed
       self._refine_active = False
-      # Advance the idle clock baseline so the refine period is not counted as idle
-      self._idle_last_update = time.time()
+      # Advance the idle clock baseline so the refine period is not counted as
+      # idle, and give the user the full grace period to look at the result
+      self._idle_last_update = self._last_activity_time = time.time()
       olx.Schedule(3, "spy.TimerPlus.refresh_display()")  # Update display immediately after refine ends
       # After a refine ends, attempt to parse NoSpher output.
       # Schedule a retry 4 s later so the file has time to be fully written.
@@ -498,7 +578,7 @@ class TimerPlus(PT):
     #   olx.Schedule(self._refresh_interval, "spy.TimerPlus._tick()")
 
   def _start_activity_tracking(self):
-    """Start one-second pointer sampling without refreshing the timer GUI."""
+    """Start periodic activity sampling without refreshing the timer GUI."""
     self._activity_tracking_active = True
     self._sample_pointer_activity()
     self._schedule_activity_sample()
@@ -507,13 +587,13 @@ class TimerPlus(PT):
     if not self._activity_tracking_active:
       return
     try:
-      olx.Schedule(1, "spy.TimerPlus._track_mouse_activity()")
+      olx.Schedule(self._activity_interval, "spy.TimerPlus._track_mouse_activity()")
     except Exception as e:
       self._activity_tracking_active = False
       print("TimerPlus: could not schedule mouse activity tracking: %s" % e)
 
   def _track_mouse_activity(self):
-    """Sample mouse movement and maintain timing, without updating the GUI."""
+    """Sample user activity and maintain timing, without updating the GUI."""
     if not self._activity_tracking_active:
       return
     try:
@@ -577,6 +657,7 @@ class TimerPlus(PT):
     now = time.time()
     self._idle_seconds = 0.0
     self._idle_last_update = now
+    self._last_activity_time = now
     self._last_mouse_pos = None
     self._mouse_sample_initialized = False
     self._sample_pointer_activity()
@@ -587,41 +668,110 @@ class TimerPlus(PT):
         pass
 
   def _sample_pointer_activity(self):
-    """Classify each sampled interval as work when the mouse moved, else idle."""
+    """Add to the idle time whatever part of the time since the last sample
+    came more than `idle_grace` seconds after the last user activity."""
     try:
-      x = int(olx.GetMouseX())
-      y = int(olx.GetMouseY())
-
-      # Count activity while the pointer is anywhere inside the Olex2 window
-      # (GUI panel, console, molecule) -- not only over the molecule, which
-      # left almost all real work counted as idle.
-      ws = [int(v) for v in olx.GetWindowSize('main').split(',')]
-      if len(ws) >= 4:
-        x0, y0, w, h = ws[0], ws[1], ws[2], ws[3]
-        inside_local = (0 <= x < w) and (0 <= y < h)
-        inside_absolute = (x0 <= x < (x0 + w)) and (y0 <= y < (y0 + h))
-        if not (inside_local or inside_absolute):
-          pos = None
-        else:
-          pos = (x, y)
-      else:
-        pos = (x, y)
-
       now = time.time()
+      activity = self._latest_activity(now)
       if not self._mouse_sample_initialized:
-        self._last_mouse_pos = pos
         self._mouse_sample_initialized = True
         self._idle_last_update = now
         return
 
-      dt = max(0.0, now - self._idle_last_update)
-      moved = pos is not None and self._last_mouse_pos is not None and pos != self._last_mouse_pos
-      if not getattr(self, '_refine_active', False) and not moved:
-        self._idle_seconds += dt
+      idle_start = max(self._idle_last_update, self._last_activity_time + self._idle_grace)
+      idle_end = now
+      if activity is not None and activity > self._last_activity_time:
+        self._last_activity_time = idle_end = activity
+      # Do not count idle while refinement is running. A run that started
+      # but never reported its end (e.g. a solution that stopped early) must
+      # not switch idle counting off for good: such a flag is stale after 30 min.
+      refining = getattr(self, '_refine_active', False)
+      if refining and now - (getattr(self, '_refine_start_time', None) or now) > 1800:
+        self._refine_active = refining = False
+      if not refining:
+        self._idle_seconds += max(0.0, idle_end - idle_start)
       self._idle_last_update = now
-      self._last_mouse_pos = pos
     except Exception as e:
-      print("TimerPlus: could not sample mouse position: %s" % e)
+      print("TimerPlus: could not sample user activity: %s" % e)
+
+  def _latest_activity(self, now):
+    """Time of the latest user input, or None if there is nothing to go by.
+    Input in another program (e.g. one on top of a maximised Olex2) is not
+    work on this structure."""
+    if not self._olex2_is_foreground():
+      self._last_mouse_pos = None
+      return None
+    input_time = self._last_input_time()
+    if input_time is not None:
+      return min(input_time, now)
+    pos = self._pointer_pos_in_main_window()
+    moved = pos is not None and self._last_mouse_pos is not None and pos != self._last_mouse_pos
+    self._last_mouse_pos = pos
+    return now if moved else None
+
+  def _last_input_time(self):
+    """time.time() of the last keyboard or mouse input to any program, so
+    that nothing between two samples is missed. Windows only, else None."""
+    if sys.platform != 'win32':
+      return None
+    try:
+      import ctypes
+      from ctypes import wintypes
+      class LASTINPUTINFO(ctypes.Structure):
+        _fields_ = [('cbSize', wintypes.UINT), ('dwTime', wintypes.DWORD)]
+      info = LASTINPUTINFO()
+      info.cbSize = ctypes.sizeof(info)
+      if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
+        raise ctypes.WinError()
+      # both count milliseconds in 32 bits, and wrap around after 49.7 days
+      ticks = (ctypes.windll.kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF
+      return time.time() - ticks / 1000.0
+    except Exception as e:
+      if not getattr(self, '_last_input_error_reported', False):
+        self._last_input_error_reported = True
+        print("TimerPlus: cannot read the last input time, using mouse movement: %s" % e)
+      return None
+
+  def _autosave_due(self):
+    """False while idle: nothing but idle time is accumulating, which is
+    saved with the next real save, so an unattended Olex2 writes no files."""
+    return (getattr(self, '_refine_active', False)
+      or time.time() - self._last_activity_time < self._idle_grace)
+
+  def _pointer_pos_in_main_window(self):
+    """(x, y) of the pointer if it is inside the Olex2 main window, else None."""
+    x = int(olx.GetMouseX())
+    y = int(olx.GetMouseY())
+
+    # Count activity while the pointer is anywhere inside the Olex2 window
+    # (GUI panel, console, molecule) -- not only over the molecule, which
+    # left almost all real work counted as idle.
+    ws = [int(v) for v in olx.GetWindowSize('main').split(',')]
+    if len(ws) >= 4:
+      x0, y0, w, h = ws[0], ws[1], ws[2], ws[3]
+      inside_local = (0 <= x < w) and (0 <= y < h)
+      inside_absolute = (x0 <= x < (x0 + w)) and (y0 <= y < (y0 + h))
+      if not (inside_local or inside_absolute):
+        return None
+    return (x, y)
+
+  def _olex2_is_foreground(self):
+    """True if the active (foreground) window belongs to Olex2 -- main
+    window or one of its popups. Windows only; elsewhere always True."""
+    if sys.platform != 'win32':
+      return True
+    try:
+      import ctypes
+      from ctypes import wintypes
+      user32 = ctypes.windll.user32
+      pid = wintypes.DWORD()
+      user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), ctypes.byref(pid))
+      return pid.value == os.getpid()
+    except Exception as e:
+      if not getattr(self, '_foreground_error_reported', False):
+        self._foreground_error_reported = True
+        print("TimerPlus: cannot tell whether Olex2 is the active window: %s" % e)
+      return True
 
   def _get_idle_seconds(self):
     """Return idle seconds derived from plugin-tracked activity."""
@@ -762,9 +912,10 @@ class TimerPlus(PT):
     else:
       mol_name = base_mol
     
-    # Periodic auto-save (every 10 seconds)
+    # Periodic auto-save
     if do_autosave and time.time() - self._last_auto_save > self._save_interval:
-      if self.current_molecule and self.current_molecule != "No structure loaded":
+      if (self.current_molecule and self.current_molecule != "No structure loaded"
+          and self._autosave_due()):
         self.save_current_molecule_timing(reset_idle=True)
       self._last_auto_save = time.time()
     
@@ -861,6 +1012,11 @@ class TimerPlus(PT):
         self.molecule_timings[self.current_molecule]['total_run_time'] += elapsed
         self.molecule_timings[self.current_molecule]['last_updated'] = time.strftime('%Y-%m-%d %H:%M:%S')
         self.molecule_timings[self.current_molecule].setdefault('uuid', str(uuid.uuid4()))
+        try:
+          self._add_person_time(self.current_molecule, self._get_user_info(),
+                                work, idle, self._session_refine_time, elapsed)
+        except Exception as e:
+          print("TimerPlus: could not record person time: %s" % e)
         # Attach current user info if available (DB/CIF only; no literal fallbacks)
         try:
           user_info = self._get_user_info()
@@ -869,12 +1025,6 @@ class TimerPlus(PT):
               user_info = {}
             user_info['source'] = 'db' if user_info.get('displayname') else 'none'
             self.molecule_timings[self.current_molecule].setdefault('user', user_info)
-            try:
-              logp = os.path.join(instance_path, 'TimerPlus_debug.log')
-              with open(logp, 'a') as lf:
-                lf.write("%s\t%s\t%s\n" % (time.strftime('%Y-%m-%d %H:%M:%S'), self.current_molecule, json.dumps(user_info)))
-            except Exception:
-              pass
           except Exception:
             pass
         except Exception:
@@ -883,8 +1033,10 @@ class TimerPlus(PT):
       
       # Reset timers to avoid double-counting
       self.current_start_time = time.time()
+      # Only the counter: saving is not user activity, so the time of the last
+      # activity stays. Restarting it here kept idle_grace from ever running out.
       if reset_idle:
-        self._reset_idle_tracking(reset_gui=True)
+        self._idle_seconds = 0.0
       self._session_refine_time = 0.0
       self._nospher_wall_clock = 0.0
   
@@ -1619,6 +1771,22 @@ class TimerPlus(PT):
           'is_current': True
         }
     
+    flt = getattr(self, '_person_filter', '')
+    if flt:
+      try:
+        self.save_current_molecule_timing(reset_idle=False)
+        per = {r[0]: r for r in self._db().execute(
+          "SELECT name, work, refine, idle, last_updated FROM timerplus_person WHERE person_key = ?", (flt,))}
+      except Exception as e:
+        return "<tr><td colspan='10'>Could not read persons: %s</td></tr>" % html_lib.escape(str(e))
+      molecules_to_show = {n: d for n, d in molecules_to_show.items() if n in per}
+      for n, d in molecules_to_show.items():
+        d['work'], d['refine'], d['idle'] = per[n][1] or 0.0, per[n][2] or 0.0, per[n][3] or 0.0
+        if not d['is_current']:
+          d['updated'] = per[n][4] or d['updated']
+      if not molecules_to_show:
+        return "<tr><td colspan='10' style='text-align:center;'>No structures recorded for this person.</td></tr>"
+
     if not molecules_to_show:
       return "<tr><td colspan='10' style='text-align:center;'>No timing data available.<br/>Load a structure to start tracking.</td></tr>"
     
@@ -1697,7 +1865,7 @@ class TimerPlus(PT):
     """Open a popup window showing the full timing history."""
     try:
       # Popup a simple HTML page bundled with the plugin that displays the history
-      wFilePath = os.path.join(self.p_path, 'TimerPlus_history.htm')
+      wFilePath = os.path.join(self.p_path, 'timerplus_history.htm')
       width, height, left, right, top = self._get_history_popup_layout()
       # Use a named popup so multiple calls reuse the same window
       try:
@@ -1724,7 +1892,7 @@ class TimerPlus(PT):
       olx.Schedule(1, "spy.TimerPlus._show_search_results_after_history()")
       return
 
-    wFilePath = os.path.join(self.p_path, 'TimerPlus_search_results.htm')
+    wFilePath = os.path.join(self.p_path, 'timerplus_search_results.htm')
     width, height, left, right, top = self._get_history_popup_layout()
     try:
       olx.Popup('TimerPlus_search_results', wFilePath, b="tcr", t="TimerPlus Search Results", w=width, h=height, x=right, y=top)
@@ -1785,7 +1953,7 @@ class TimerPlus(PT):
       olx.Schedule(1, "spy.TimerPlus._show_edit_after_history()")
       return
     try:
-      wFilePath = os.path.join(self.p_path, 'TimerPlus_history_edit.htm')
+      wFilePath = os.path.join(self.p_path, 'timerplus_history_edit.htm')
       width, height, left, top = self._get_edit_popup_layout()
       try:
         olx.Popup('TimerPlus_history_edit', wFilePath, b="tcr", t="Edit Timing History", w=width, h=height, x=left, y=top)
@@ -1849,7 +2017,7 @@ class TimerPlus(PT):
       except Exception:
         pass
       width, height, left, top = self._get_edit_popup_layout()
-      wFilePath = os.path.join(self.p_path, 'TimerPlus_history_edit.htm')
+      wFilePath = os.path.join(self.p_path, 'timerplus_history_edit.htm')
       try:
         olx.Popup('TimerPlus_history_edit', wFilePath, b="tcr", t="Edit Timing History", w=width, h=height, x=left, y=top)
       except Exception:
@@ -2148,7 +2316,7 @@ class TimerPlus(PT):
       return "<div>Error generating edit form: %s</div>" % str(e)
 
   def update_history(self, mol_name, work_time_str, refine_time_str=None, idle_time_str=None, run_time_str=None, orig_mol_name=None, comment=None, update_timing=True):
-    """Update stored timing values for `mol_name` and save to JSON.
+    """Update stored timing values for `mol_name` and save to the database.
 
     If `orig_mol_name` is provided and differs, the existing entry is treated as a rename.
     """
@@ -2185,6 +2353,11 @@ class TimerPlus(PT):
       # move the original record key instead of creating a duplicate row.
       if orig and orig != mol and orig in self.molecule_timings:
         moved = self.molecule_timings.pop(orig)
+        try:
+          self._db().execute("UPDATE OR REPLACE timerplus_person SET name = ? WHERE name = ?", (mol, orig))
+          self._db().commit()
+        except Exception as e:
+          print("TimerPlus: could not rename person timing: %s" % e)
         if mol not in self.molecule_timings:
           self.molecule_timings[mol] = moved
         else:
@@ -2793,59 +2966,15 @@ class TimerPlus(PT):
     return ''
 
   def get_work_time_for_dataset(self, dataset_name):
-    """Return formatted HH:MM:SS work time for a named dataset from its _timer.json, or '' if unavailable."""
+    """Return formatted HH:MM:SS work time for a named dataset from the database, or '' if unavailable."""
     try:
-      strdir = olx.FilePath()
-      if not strdir:
+      rec = self.molecule_timings.get(dataset_name)
+      if rec is None:
         return ''
-      # olex2/ since 2026-10; older files sit in the structure folder itself
-      fn = self._molecule_file(strdir, dataset_name)
-      if not fn or not os.path.exists(fn):
-        fn = os.path.join(strdir, '%s_timer.json' % dataset_name)
-      if not os.path.exists(fn):
-        return ''
-      with open(fn, 'r') as f:
-        data = json.load(f)
-      secs = float(data.get('total_work_time', 0.0))
+      secs = float(rec.get('total_work_time', 0.0))
       return self._format_time(secs)
     except Exception:
       return ''
-  
-
-  def get_or_create_structure(directory, name):
-    json_path = os.path.join(directory, f"{name}_worklog.json")
-    
-    if os.path.exists(json_path):
-      with open(json_path) as f:
-        data = json.load(f)
-      uuid = data["structure_uuid"]
-    else:
-      uuid = str(uuid4())
-      # JSON will be written when the first session is recorded
-    
-    conn = DBConnection().conn
-    row = conn.execute(
-      "SELECT id, directory FROM structure WHERE uuid = ?", (uuid,)
-    ).fetchone()
-    
-    if row:
-      struct_id, known_dir = row
-      if os.path.normpath(known_dir) != os.path.normpath(directory):
-        logger.info("Structure %r moved from %r to %r.", name, known_dir, directory)
-        conn.execute(
-          "UPDATE structure SET directory = ?, name = ? WHERE id = ?",
-          (directory, name, struct_id)
-        )
-        conn.commit()
-      return struct_id
-    
-    # First time this structure has been seen by the DB
-    cursor = conn.execute(
-      "INSERT INTO structure (uuid, directory, name) VALUES (?, ?, ?)",
-      (uuid, directory, name)
-    )
-    conn.commit()
-    return cursor.lastrowid  
   
 
 TimerPlus_instance = TimerPlus()
