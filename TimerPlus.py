@@ -13,10 +13,17 @@ import re
 import html as html_lib
 from datetime import datetime
 try:
-  from RunPrg import RunRefinementPrg, LM
-except Exception:
-  RunRefinementPrg = None
+  from RunPrg import LM
+except Exception as e:
+  print("TimerPlus: cannot import RunPrg: %s" % e)
   LM = None
+
+
+def olex2_supports_timerplus():
+  """TimerPlus needs RunPrg to announce each refinement and solution once,
+  from start to end however it stops (LM.whole_runs, Olex2 2026-11). With
+  older versions run time would be counted as work or idle."""
+  return bool(getattr(LM, 'whole_runs', False))
 
 
 instance_path = OV.DataDir()
@@ -65,9 +72,9 @@ class TimerPlus(PT):
     self._last_auto_save = time.time()
     self._save_interval = 60  # Auto-save at most once a minute, not while idle
     self._activity_interval = 10  # Seconds between activity samples; each one writes to the Olex2 log
-    self._session_refine_time = 0.0  # refine time accumulated since last save
-    self._orig_refine_run = None
-    self._registered_refine_listeners = False
+    self._session_refine_time = 0.0  # finished run time since the last save
+    self._refine_active = False  # a refinement or solution is running
+    self._run_started_at = None  # start of the running run's share not yet in _session_refine_time
     self.sNumPath = None
     self.sNum = None
     self._refresh_interval = None
@@ -101,7 +108,6 @@ class TimerPlus(PT):
     OV.registerFunction(self.update_timer_vars,True,self.p_name)
     OV.registerFunction(self._tick,True,self.p_name)
     OV.registerFunction(self._track_mouse_activity,True,self.p_name)
-    OV.registerFunction(self._retry_nospher,True,self.p_name)
     OV.registerFunction(self.getPublicationContact, True, self.p_name)
     OV.registerFunction(self.show_history, True, self.p_name)
     OV.registerFunction(self.get_person_items, True, self.p_name)
@@ -132,7 +138,7 @@ class TimerPlus(PT):
     # Auto-start: register callback so timer starts whenever a structure is opened
     self._register_file_listener()
 
-    # Refine timing: wrap RunRefinementPrg.run to capture time directly
+    # Run timing: refinements and solutions are timed from start to end
     self._register_refine_timing()
 
     # Auto-start: initialise timing for any structure already loaded at startup
@@ -479,71 +485,40 @@ class TimerPlus(PT):
       print("TimerPlus: could not handle the opened structure: %s" % e)
 
   def _register_refine_timing(self):
-    """Wrap RunRefinementPrg.run so refinement time is captured synchronously.
-    Refinement blocks the main thread, so polling cannot work — only a wrap does."""
-    # Prefer using RunPrg.ListenerManager (LM) start/end callbacks if available
-    if RunRefinementPrg is None or LM is None:
-      return
-    try:
-      LM.register_listener(self._on_refine_start, "onStart")
-      LM.register_listener(self._on_refine_end, "onEnd")
-      self._registered_refine_listeners = True
-    except Exception as e:
-      pass
-
-  def _on_refine_start(self, caller):
-    """Listener called by RunPrg when a run/refine starts."""
-    try:
-      self._refine_start_time = time.time()
-      self._refine_active = True
-      # Keep idle clock timestamp current so no gap is counted on resume
-      self._idle_last_update = time.time()
-    except Exception:
-      pass
-
-  def _on_refine_end(self, caller):
-    """Listener called by RunPrg when a run/refine ends."""
-    try:
-      start = getattr(self, '_refine_start_time', None)
-      if start is not None:
-        elapsed = max(0.0, time.time() - start)
-      else:
-        elapsed = 0.0
-      self._session_refine_time += elapsed
-      self._refine_active = False
-      # Advance the idle clock baseline so the refine period is not counted as
-      # idle, and give the user the full grace period to look at the result
-      self._idle_last_update = self._last_activity_time = time.time()
-      olx.Schedule(3, "spy.TimerPlus.refresh_display()")  # Update display immediately after refine ends
-      # After a refine ends, attempt to parse NoSpher output.
-      # Schedule a retry 4 s later so the file has time to be fully written.
-      try:
-        pass
-        olx.Schedule(4, "spy.TimerPlus._retry_nospher()")
-      except Exception as e:
-        pass
-        try:
-          self._scan_and_apply_nospher()
-        except Exception as e2:
-          pass
-    except Exception:
-      pass
+    """Time every refinement and solution from start to end. RunPrg
+    announces each run once, including all of a NoSpherA2 refinement
+    (wavefunctions and refinements), and always announces its end; see
+    olex2_supports_timerplus(). Registering again replaces an earlier
+    TimerPlus, e.g. after this module was reloaded."""
+    LM.register_listener(self._on_run_start, "onStart")
+    LM.register_listener(self._on_run_end, "onEnd")
 
   def _unregister_refine_timing(self):
-    """Unregister listeners registered with RunPrg.LM."""
-    try:
-      if LM is not None and self._registered_refine_listeners:
-        try:
-          LM.unregister_listener(self._on_refine_start, "onStart")
-        except Exception:
-          pass
-        try:
-          LM.unregister_listener(self._on_refine_end, "onEnd")
-        except Exception:
-          pass
-        self._registered_refine_listeners = False
-    except Exception:
-      pass
+    LM.unregister_listener(self._on_run_start, "onStart")
+    LM.unregister_listener(self._on_run_end, "onEnd")
+
+  def _on_run_start(self, caller):
+    """A refinement or solution starts."""
+    self._sample_pointer_activity()  # book any idle time up to now first
+    self._refine_active = True
+    self._run_started_at = time.time()
+
+  def _on_run_end(self, caller):
+    self._fold_running_refine()
+    self._refine_active = False
+    self._run_started_at = None
+    # The run was not idle time; give the user the full grace period to
+    # look at the result.
+    self._idle_last_update = self._last_activity_time = time.time()
+    olx.Schedule(3, "spy.TimerPlus.refresh_display()")
+
+  def _fold_running_refine(self):
+    """Move the running run's time so far into _session_refine_time, so
+    that a save during a long run books it as refine and not as work."""
+    if self._refine_active and self._run_started_at is not None:
+      now = time.time()
+      self._session_refine_time += max(0.0, now - self._run_started_at)
+      self._run_started_at = now
 
   # def _start_refresh_timer(self):
   #   """Schedule recurring display refresh using olx.Schedule. CURRENTLY INACTIVE"""
@@ -682,13 +657,8 @@ class TimerPlus(PT):
       idle_end = now
       if activity is not None and activity > self._last_activity_time:
         self._last_activity_time = idle_end = activity
-      # Do not count idle while refinement is running. A run that started
-      # but never reported its end (e.g. a solution that stopped early) must
-      # not switch idle counting off for good: such a flag is stale after 30 min.
-      refining = getattr(self, '_refine_active', False)
-      if refining and now - (getattr(self, '_refine_start_time', None) or now) > 1800:
-        self._refine_active = refining = False
-      if not refining:
+      # Time during a run is refine time, never idle.
+      if not self._refine_active:
         self._idle_seconds += max(0.0, idle_end - idle_start)
       self._idle_last_update = now
     except Exception as e:
@@ -735,7 +705,7 @@ class TimerPlus(PT):
   def _autosave_due(self):
     """False while idle: nothing but idle time is accumulating, which is
     saved with the next real save, so an unattended Olex2 writes no files."""
-    return (getattr(self, '_refine_active', False)
+    return (self._refine_active
       or time.time() - self._last_activity_time < self._idle_grace)
 
   def _pointer_pos_in_main_window(self):
@@ -779,8 +749,12 @@ class TimerPlus(PT):
     return self._idle_seconds
 
   def _get_session_refine_wall_time(self):
-    """Return refinement wall time to exclude from the current work interval."""
-    return self._session_refine_time + getattr(self, '_nospher_wall_clock', 0.0)
+    """Run time since the last save, including the running run so far: it
+    is excluded from the work time and shown as refine time."""
+    running = 0.0
+    if self._refine_active and self._run_started_at is not None:
+      running = max(0.0, time.time() - self._run_started_at)
+    return self._session_refine_time + running
 
   
 
@@ -809,7 +783,7 @@ class TimerPlus(PT):
       if not mol or mol == "No structure loaded":
         return 0.0
       saved = self.molecule_timings.get(mol, {}).get('total_refine_time', 0.0)
-      return round(float(saved + self._session_refine_time), 1)
+      return round(float(saved + self._get_session_refine_wall_time()), 1)
     except:
       return 0.0
 
@@ -998,11 +972,11 @@ class TimerPlus(PT):
       return
     
     if self.current_start_time is not None:
+      # A run still going on contributes its time so far as refine time
+      self._fold_running_refine()
       elapsed = time.time() - self.current_start_time
       idle = self._get_idle_seconds()
-      # Deduct both the listener-tracked refine time and any NoSpher wall-clock time
-      wall_refine = self._get_session_refine_wall_time()
-      work = max(0, elapsed - idle - wall_refine)
+      work = max(0, elapsed - idle - self._session_refine_time)
       
       if self.current_molecule in self.molecule_timings:
         self.molecule_timings[self.current_molecule]['total_work_time'] += work
@@ -1038,8 +1012,7 @@ class TimerPlus(PT):
       if reset_idle:
         self._idle_seconds = 0.0
       self._session_refine_time = 0.0
-      self._nospher_wall_clock = 0.0
-  
+
   def _get_molecule_name_internal(self):
     """Internal method to get molecule name"""
     try:
@@ -1053,212 +1026,6 @@ class TimerPlus(PT):
         return "No structure loaded"
     except:
       return "No structure loaded"
-
-  def _find_nospher_files(self):
-    """Return a list of candidate NoSpher output files under the current sNumPath."""
-    try:
-      matches = []
-      mol = (self.current_molecule or '').strip()
-
-      # 1) Search the molecule's working directory (sNumPath)
-      base = self.sNumPath
-      if base and os.path.exists(base):
-        for root, dirs, files in os.walk(base):
-          for fn in files:
-            if 'nospher' in fn.lower() or (mol and mol.lower() in fn.lower() and 'nospher' in fn.lower()):
-              matches.append(os.path.join(root, fn))
-
-      # 2) Check the central DataDir 'samples/<mol>/' location (explicit location you provided)
-      try:
-        samples_dir = os.path.join(instance_path, 'samples', mol)
-        if os.path.exists(samples_dir):
-          for fn in os.listdir(samples_dir):
-            if 'nospher' in fn.lower() or (mol and mol.lower() in fn.lower()):
-              matches.append(os.path.join(samples_dir, fn))
-      except Exception:
-        pass
-
-      # 3) Fallback: search entire DataDir for files mentioning nospher (avoid deep recursion unless needed)
-      try:
-        data_samples = os.path.join(instance_path, 'samples')
-        if os.path.exists(data_samples):
-          for root, dirs, files in os.walk(data_samples):
-            for fn in files:
-              if 'nospher' in fn.lower() or (mol and mol.lower() in fn.lower()):
-                matches.append(os.path.join(root, fn))
-      except Exception:
-        pass
-
-      # Deduplicate and return
-      unique = []
-      seen = set()
-      for p in matches:
-        if p not in seen:
-          seen.add(p)
-          unique.append(p)
-      return unique
-    except Exception:
-      return []
-
-  def _parse_execution_time_from_file(self, filepath):
-    """Parse the duration of the most recent refinement from a NoSpher output file."""
-    try:
-      with open(filepath, 'r', errors='ignore') as f:
-        content = f.read(100000)
-
-      ts_pat = r'(\d{4}-\d{2}-\d{2}[\sT]\d{2}:\d{2}:\d{2}(?:\.\d+)?)'
-      start_re = re.compile(r'Refinement\s+start\w*\s+at:\s*' + ts_pat, re.I)
-      finish_re = re.compile(r'Refinement\s+finish\w*\s+at:\s*' + ts_pat, re.I)
-
-      def _parse_ts(s):
-        s = s.strip()
-        for fmt in ('%Y-%m-%d %H:%M:%S.%f', '%Y-%m-%d %H:%M:%S',
-                    '%Y-%m-%dT%H:%M:%S.%f', '%Y-%m-%dT%H:%M:%S'):
-          try:
-            return datetime.strptime(s, fmt)
-          except Exception:
-            pass
-        return None
-
-      starts = [(m.start(), m.group(1)) for m in start_re.finditer(content)]
-      finishes = [(m.start(), m.group(1)) for m in finish_re.finditer(content)]
-
-      # Return only the LAST finish/start pair (most recent refinement)
-      for fpos, fstr in reversed(finishes):
-        f_dt = _parse_ts(fstr)
-        if f_dt is None:
-          continue
-        for spos, sstr in reversed(starts):
-          if spos < fpos:
-            s_dt = _parse_ts(sstr)
-            if s_dt is not None:
-              delta = (f_dt - s_dt).total_seconds()
-              if delta >= 0:
-                return float(delta)
-            break  # tried the closest start, no valid pair
-    except Exception as e:
-      pass
-    return None
-
-  def _get_nospher_refine_time_for_current(self):
-    """Find the most recent NoSpher output for the current molecule and parse its execution time."""
-    try:
-      mol = self.current_molecule
-      if not mol or mol == 'No structure loaded':
-        return None
-      files = self._find_nospher_files()
-      if not files:
-        return None
-      # Score files so that explicit NoSpher outputs (e.g. "mol.NoSpherA2")
-      # are preferred over generic history files, then fall back to mtime.
-      def score_fp(fp):
-        bn = os.path.basename(fp).lower()
-        s = 0
-        # exact pattern like "<mol>.nospher" (or with suffix) gets highest priority
-        if bn.startswith(mol.lower() + '.nospher'):
-          s += 20
-        # files that contain 'nospher' get moderate priority
-        if 'nospher' in bn:
-          s += 10
-        # if filename mentions molecule anywhere, small boost
-        if mol.lower() in bn:
-          s += 2
-        # include modification time as tiebreaker (seconds since epoch)
-        try:
-          mtime = os.path.getmtime(fp)
-        except Exception:
-          mtime = 0
-        return (s, mtime)
-
-      files = sorted(files, key=lambda p: score_fp(p), reverse=True)
-      for fp in files:
-        name_ok = mol.lower() in os.path.basename(fp).lower()
-        try:
-          parsed = self._parse_execution_time_from_file(fp)
-        except Exception:
-          parsed = None
-        if name_ok and parsed and parsed > 0:
-          return parsed
-      return None
-    except Exception:
-      return None
-
-  def _scan_and_apply_nospher(self):
-    """Locate a NoSpher output, parse execution time and apply to current molecule timing."""
-    try:
-      # Precondition: only run NoSpher parsing if user enabled NoSpherA2 in refine settings
-      try:
-        nospher_enabled = OV.GetParam('snum.NoSpherA2.use_aspherical', False)
-      except Exception:
-        nospher_enabled = False
-      if not nospher_enabled:
-        return None
-
-      parsed = self._get_nospher_refine_time_for_current()
-      if parsed is None:
-        return None
-      mol = self.current_molecule
-      if not mol or mol == 'No structure loaded':
-        return None
-
-      # Guard with file mtime so each refinement run is counted exactly once.
-      # Find the file mtime of the best candidate (same lookup as parsing).
-      files = self._find_nospher_files()
-      current_mtime = 0.0
-      if files:
-        def _score(fp):
-          bn = os.path.basename(fp).lower()
-          s = 20 if bn.startswith(mol.lower() + '.nospher') else (10 if 'nospher' in bn else 0)
-          s += 2 if mol.lower() in bn else 0
-          try:
-            return (s, os.path.getmtime(fp))
-          except Exception:
-            return (s, 0)
-        best = max(files, key=_score)
-        try:
-          current_mtime = os.path.getmtime(best)
-        except Exception:
-          current_mtime = 0.0
-
-      if mol not in self.molecule_timings:
-        self.molecule_timings[mol] = {}
-      last_mtime = float(self.molecule_timings[mol].get('last_nospher_mtime', 0.0))
-      if current_mtime <= last_mtime:
-        return None
-
-      # New refinement result — add its duration to the running total.
-      old_refine = float(self.molecule_timings[mol].get('total_refine_time', 0.0))
-      self.molecule_timings[mol]['total_refine_time'] = old_refine + float(parsed)
-      self.molecule_timings[mol]['last_nospher_mtime'] = current_mtime
-      self.molecule_timings[mol]['last_updated'] = time.strftime('%Y-%m-%d %H:%M:%S')
-      # This refinement accumulated as idle (no mouse movement); correct it.
-      self._idle_seconds = max(0.0, self._idle_seconds - parsed)
-      old_stored_idle = float(self.molecule_timings[mol].get('total_idle_time', 0.0))
-      self.molecule_timings[mol]['total_idle_time'] = max(0.0, old_stored_idle - parsed)
-      try:
-        self.save_timing_data([mol])
-      except Exception as e:
-        pass
-      # Save the wall-clock duration separately so work deduction stays correct,
-      # then zero out _session_refine_time so the display never double-counts
-      # (total_refine_time from the file is already the authoritative value).
-      self._nospher_wall_clock = float(self._session_refine_time)
-      self._session_refine_time = 0.0
-      try:
-        self.update_timer_vars(push_controls=True)
-        olx.html.Update()
-      except Exception:
-        pass
-      return parsed
-    except Exception as e:
-      return None
-
-  def _retry_nospher(self):
-    """Called by olx.Schedule a few seconds after refine end to parse NoSpher output."""
-    try:
-      self._scan_and_apply_nospher()
-    except Exception as e:
-      pass
 
   def print_formula(self):
     self.check_and_switch_molecule(do_autosave=False)
@@ -1382,19 +1149,12 @@ class TimerPlus(PT):
       elapsed = max(0.0, time.time() - self.current_start_time)
     current_idle = self._get_idle_seconds()
 
-    try:
-      nospher_enabled = bool(OV.GetParam('snum.NoSpherA2.use_aspherical', False))
-    except Exception:
-      nospher_enabled = False
-    # When NoSpher is enabled, total_refine_time is authoritative (set from the file)
-    # and _session_refine_time has been zeroed out in _scan_and_apply_nospher.
-    # For work, deduct both session refine and any NoSpher wall-clock.
-    wall_refine = self._get_session_refine_wall_time()
+    session_refine = self._get_session_refine_wall_time()
     model_time = (
       self.molecule_timings[mol].get('total_work_time', 0.0) +
-      max(0.0, elapsed - current_idle - wall_refine)
+      max(0.0, elapsed - current_idle - session_refine)
     )
-    refine_time = self.molecule_timings[mol].get('total_refine_time', 0.0) + self._session_refine_time
+    refine_time = self.molecule_timings[mol].get('total_refine_time', 0.0) + session_refine
     totals = {
       'WORK': model_time,
       'TOTAL_WORK': model_time + refine_time,
@@ -1513,7 +1273,7 @@ class TimerPlus(PT):
       }
     
     # Current session refine for display
-    current_session_refine = self._session_refine_time
+    current_session_refine = self._get_session_refine_wall_time()
 
     # Add or update current molecule
     if self.current_molecule and self.current_molecule != "No structure loaded":
@@ -1747,7 +1507,7 @@ class TimerPlus(PT):
       }
     
     # Current session refine for display
-    current_session_refine = self._session_refine_time
+    current_session_refine = self._get_session_refine_wall_time()
 
     # Add or update current molecule
     if self.current_molecule and self.current_molecule != "No structure loaded":
@@ -2695,7 +2455,7 @@ class TimerPlus(PT):
       }
     
     # Current session refine for display
-    current_session_refine = self._session_refine_time
+    current_session_refine = self._get_session_refine_wall_time()
 
     # Add or update current molecule
     if self.current_molecule and self.current_molecule != "No structure loaded":
@@ -2977,8 +2737,16 @@ class TimerPlus(PT):
       return ''
   
 
-TimerPlus_instance = TimerPlus()
-mol = TimerPlus_instance.current_molecule
+if olex2_supports_timerplus():
+  TimerPlus_instance = TimerPlus()
+  mol = TimerPlus_instance.current_molecule
+else:
+  # No panel, no timer, nothing written: an Olex2 that does not announce
+  # runs reliably would give wrong times.
+  TimerPlus_instance = None
+  mol = None
+  print("TimerPlus needs a newer version of Olex2 and is switched off. "
+        "Please update Olex2 to use it.")
   
 def get_sNum_and_path():
   """Return a stable, globally unique identifier for the current structure."""
