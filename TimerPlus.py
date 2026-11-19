@@ -105,6 +105,8 @@ class TimerPlus(PT):
     OV.registerFunction(self.getPublicationContact, True, self.p_name)
     OV.registerFunction(self.show_history, True, self.p_name)
     OV.registerFunction(self.get_person_items, True, self.p_name)
+    OV.registerFunction(self.get_user_items, True, self.p_name)
+    OV.registerFunction(self.set_user, True, self.p_name)
     OV.registerFunction(self.set_person_filter, True, self.p_name)
     OV.registerFunction(self._reopen_history, True, self.p_name)
     OV.registerFunction(self.get_person_filter, True, self.p_name)
@@ -218,6 +220,30 @@ class TimerPlus(PT):
     except Exception as e:
       print("TimerPlus: could not list persons: %s" % e)
     return ';'.join(items)
+
+  def get_user_items(self):
+    """Combo items for choosing the user timing is recorded for."""
+    items = ['Publication contact<-']
+    try:
+      import userDictionaries
+      people = userDictionaries.Persons().getListPeople(edit=False)
+      if people:
+        items.append(people)
+    except Exception as e:
+      print("TimerPlus: could not list users: %s" % e)
+    return ';'.join(items)
+
+  def set_user(self, person_id=''):
+    """Select the user ('' = publication contact) and switch the timing entry."""
+    OV.SetParam('TimerPlus.user', str(person_id or '').strip())
+    try:
+      self.check_and_switch_molecule()
+      ui = self._get_user_info()
+      if self.current_molecule in self.molecule_timings and (ui.get('displayname') or ui.get('id')):
+        self.molecule_timings[self.current_molecule]['user'] = ui
+      self.update_timer_vars()
+    except Exception as e:
+      print("TimerPlus: could not switch user: %s" % e)
 
   def set_person_filter(self, person_key=''):
     """Filter the history popup to one person ('' = everyone) and reopen it."""
@@ -354,7 +380,7 @@ class TimerPlus(PT):
 
     # Try GUI control first (live value shown in Report->Publications)
     try:
-      ctrl_val = self.read_publication_contact_control()
+      ctrl_val = str(OV.GetParam('TimerPlus.user', '') or '').strip() or self.read_publication_contact_control()
       if ctrl_val:
         # Try DB resolution if available
         try:
@@ -1361,14 +1387,13 @@ class TimerPlus(PT):
     # Provide current user displayname for the UI
     try:
       user_display = ''
-      stored = self.molecule_timings.get(mol, {}).get('user', {})
-      if stored and stored.get('displayname'):
-        user_display = stored.get('displayname')
-      else:
-        try:
-          user_display = self._get_user_info().get('displayname') or ''
-        except Exception:
-          user_display = ''
+      try:
+        user_display = self._get_user_info().get('displayname') or ''
+      except Exception:
+        user_display = ''
+      if not user_display:
+        stored = self.molecule_timings.get(mol, {}).get('user', {})
+        user_display = (stored or {}).get('displayname') or ''
       OV.SetVar('TIMER_USER', user_display)
       if push_controls:
         try:
@@ -2098,9 +2123,9 @@ class TimerPlus(PT):
     hours = int(seconds // 3600)
     minutes = int((seconds % 3600) // 60)
     try:
-      resolution = str(OV.GetParam('TimerPlus.time_resolution', 'second')).lower()
+      resolution = str(OV.GetParam('TimerPlus.time_resolution', 'minute')).lower()
     except Exception:
-      resolution = 'second'
+      resolution = 'minute'
     if resolution == 'minute':
       if seconds%60 >= 30:
             minutes += 1
@@ -2286,7 +2311,7 @@ class TimerPlus(PT):
         first = float(parts[0])
         second = float(parts[1])
         try:
-          minute_resolution = str(OV.GetParam('TimerPlus.time_resolution', 'second')).lower() == 'minute'
+          minute_resolution = str(OV.GetParam('TimerPlus.time_resolution', 'minute')).lower() == 'minute'
         except Exception:
           minute_resolution = False
         if minute_resolution:

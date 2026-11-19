@@ -44,3 +44,19 @@
     )$-
   </td>
 <!-- #include row_table_off gui\blocks\row_table_off.htm;1; -->
+
+<!-- #include tool-row-help gui/blocks/tool-row-help.htm;name=TimerPlus; help_ext=TimerPlus-Extras-User;helpTxt=Choose the person timing is recorded for. 'Publication contact' uses the contact author of the current structure.;1; -->
+
+  <td >
+       <b>User:</b>
+    $+
+    html.Snippet("gui/snippets/input-combo",
+    "name=TimerPlus_USER_SELECT",
+    "items=spy.TimerPlus.get_user_items()",
+    "value=spy.GetParam('TimerPlus.user')",
+    "width=180",
+    "readonly=true",
+    "onchange=spy.TimerPlus.set_user(html.GetValue('~name~'))>>html.Update()",
+    )$-
+  </td>
+<!-- #include row_table_off gui\blocks\row_table_off.htm;1; -->
