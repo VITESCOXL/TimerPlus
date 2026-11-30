@@ -239,8 +239,10 @@ class TimerPlus(PT):
     try:
       self.check_and_switch_molecule()
       ui = self._get_user_info()
-      if self.current_molecule in self.molecule_timings and (ui.get('displayname') or ui.get('id')):
-        self.molecule_timings[self.current_molecule]['user'] = ui
+      rec = self.molecule_timings.get(self.current_molecule)
+      if rec is not None and (ui.get('displayname') or ui.get('id')) \
+          and not (rec.get('user') or {}).get('id') and (rec.get('total_run_time') or 0) < 1:
+        rec['user'] = ui
       self.update_timer_vars()
     except Exception as e:
       print("TimerPlus: could not switch user: %s" % e)
@@ -472,6 +474,8 @@ class TimerPlus(PT):
       return
     if mol_name != self.current_molecule:
       return
+    if (mol_data.get('total_run_time') or 0) >= 1:
+      return  # existing nameless structure: do not assign the selected user
     ui = self._get_user_info()
     if ui and (ui.get('displayname') or ui.get('id')):
       mol_data['user'] = ui
@@ -1031,6 +1035,11 @@ class TimerPlus(PT):
       work = max(0, elapsed - idle - wall_refine)
       
       if self.current_molecule in self.molecule_timings:
+        rec0 = self.molecule_timings[self.current_molecule]
+        stored_user = rec0.get('user') or {}
+        has_owner = bool(stored_user.get('id') or stored_user.get('displayname'))
+        # The selected user only owns structures that are new; older nameless ones stay "Unknown"
+        is_new = (rec0.get('total_run_time') or 0) < 1 and not has_owner
         self.molecule_timings[self.current_molecule]['total_work_time'] += work
         self.molecule_timings[self.current_molecule]['total_idle_time'] += idle
         self.molecule_timings[self.current_molecule]['total_refine_time'] = (
@@ -1039,18 +1048,20 @@ class TimerPlus(PT):
         self.molecule_timings[self.current_molecule]['last_updated'] = time.strftime('%Y-%m-%d %H:%M:%S')
         self.molecule_timings[self.current_molecule].setdefault('uuid', str(uuid.uuid4()))
         try:
-          self._add_person_time(self.current_molecule, self._get_user_info(),
+          rec_user = stored_user if has_owner else (self._get_user_info() if is_new else {})
+          self._add_person_time(self.current_molecule, rec_user,
                                 work, idle, self._session_refine_time, elapsed)
         except Exception as e:
           print("TimerPlus: could not record person time: %s" % e)
         # Attach current user info if available (DB/CIF only; no literal fallbacks)
         try:
-          user_info = self._get_user_info()
+          user_info = self._get_user_info() if (is_new or has_owner) else {}
           try:
             if user_info is None:
               user_info = {}
             user_info['source'] = 'db' if user_info.get('displayname') else 'none'
-            self.molecule_timings[self.current_molecule].setdefault('user', user_info)
+            if not has_owner:
+              self.molecule_timings[self.current_molecule]['user'] = user_info
           except Exception:
             pass
         except Exception:
@@ -1470,6 +1481,13 @@ class TimerPlus(PT):
     self.check_and_switch_molecule(do_autosave=False)
     mol_name = self.current_molecule
     if mol_name and mol_name != "No structure loaded":
+      confirmed = OV.Alert(
+        'Warning',
+        "Do you confirm resetting the recorded timing of '%s'?\nAll its work, refine and idle time will be permanently deleted." % mol_name,
+        'YN'
+      )
+      if not confirmed or 'Y' not in str(confirmed).upper():
+        return "Reset cancelled"
       if mol_name in self.molecule_timings:
         del self.molecule_timings[mol_name]
         self.save_timing_data()
@@ -1800,10 +1818,28 @@ class TimerPlus(PT):
     if flt:
       try:
         self.save_current_molecule_timing(reset_idle=False)
-        per = {r[0]: r for r in self._db().execute(
-          "SELECT name, work, refine, idle, last_updated FROM timerplus_person WHERE person_key = ?", (flt,))}
+        sql = "SELECT name, work, refine, idle, last_updated, displayname FROM timerplus_person"
+        if flt == 'Unknown':
+          rows = self._db().execute(sql).fetchall()
+        else:
+          rows = self._db().execute(sql + " WHERE person_key = ?", (flt,)).fetchall()
       except Exception as e:
         return "<tr><td colspan='10'>Could not read persons: %s</td></tr>" % html_lib.escape(str(e))
+
+      # Structures are named "<name> [<person>]"; a name without a tag has no person, whoever was recorded
+      per = {}
+      for n, w, rf, i, upd, dn in rows:
+        tagged = n.endswith(']')
+        if flt == 'Unknown':
+          if tagged:
+            continue
+        elif not (dn and n.endswith('[%s]' % dn)):
+          continue
+        p = per.setdefault(n, [n, 0.0, 0.0, 0.0, upd])
+        p[1] += w or 0.0
+        p[2] += rf or 0.0
+        p[3] += i or 0.0
+        p[4] = max(p[4] or '', upd or '')
       molecules_to_show = {n: d for n, d in molecules_to_show.items() if n in per}
       for n, d in molecules_to_show.items():
         d['work'], d['refine'], d['idle'] = per[n][1] or 0.0, per[n][2] or 0.0, per[n][3] or 0.0

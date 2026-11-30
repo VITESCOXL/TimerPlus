@@ -54,7 +54,9 @@
 
     <!-- Person filter -->
     <div class="search-box">
-      <b> Show only structures of person:</b>
+      <table border='0' cellpadding='0' cellspacing='0'><tr>
+      <td valign='middle'><b> Show only structures of person:</b>&nbsp;</td>
+      <td valign='middle'>
       $+
       html.Snippet("gui/snippets/input-combo",
       "name=TimerPlus_PERSON_FILTER",
@@ -64,6 +66,8 @@
       "readonly=true",
       "onchange=spy.TimerPlus.set_person_filter(html.GetValue('~name~'))",
       )$-
+      </td>
+      </tr></table>
       <div class="search-hint">Times shown are the selected person's own time on each structure.</div>
     </div>
 

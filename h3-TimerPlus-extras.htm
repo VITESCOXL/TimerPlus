@@ -32,7 +32,9 @@
 <!-- #include tool-row-help gui/blocks/tool-row-help.htm;name=TimerPlus; help_ext=TimerPlus-Extras-Resolution;helpTxt=Choose whether displayed timing values are rounded to minutes or shown to the nearest second. This changes display precision, not the underlying timing data.;1; -->
 
   <td >
-       <b>Time Resolution:</b>
+    <table border='0' cellpadding='0' cellspacing='0'><tr>
+      <td valign='middle'><b>Time Resolution:</b>&nbsp;</td>
+      <td valign='middle'>
     $+
     html.Snippet("gui/snippets/input-combo",
     "name=TimerPlus_TIME_RESOLUTION",
@@ -42,13 +44,17 @@
     "readonly=true",
     "onchange=spy.SetParam('TimerPlus.time_resolution',html.GetValue('~name~'))>>html.Update()",
     )$-
+      </td>
+    </tr></table>
   </td>
 <!-- #include row_table_off gui\blocks\row_table_off.htm;1; -->
 
 <!-- #include tool-row-help gui/blocks/tool-row-help.htm;name=TimerPlus; help_ext=TimerPlus-Extras-User;helpTxt=Choose the person timing is recorded for. 'Publication contact' uses the contact author of the current structure.;1; -->
 
   <td >
-       <b>User:</b>
+    <table border='0' cellpadding='0' cellspacing='0'><tr>
+      <td valign='middle'><b>User:</b>&nbsp;</td>
+      <td valign='middle'>
     $+
     html.Snippet("gui/snippets/input-combo",
     "name=TimerPlus_USER_SELECT",
@@ -58,5 +64,7 @@
     "readonly=true",
     "onchange=spy.TimerPlus.set_user(html.GetValue('~name~'))>>html.Update()",
     )$-
+      </td>
+    </tr></table>
   </td>
 <!-- #include row_table_off gui\blocks\row_table_off.htm;1; -->
