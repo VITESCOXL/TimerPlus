@@ -8,4 +8,10 @@ TimerPlus{
       .type = str
       .help = The tool before which the TimerPlus GUI shall appear.
     }
+  time_resolution = 'minute'
+    .type = str
+    .help = Display resolution of timing values: 'minute' or 'second'.
+  user = ''
+    .type = str
+    .help = Id of the person (Olex2 persons database) timing is recorded for. Empty = publication contact author.
 }

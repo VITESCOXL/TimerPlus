@@ -18,11 +18,12 @@
       tr:nth-child(even) td { background-color: #ffffff; }
       tr:hover td { background-color: #e8f4f8; }
       .current-mol { background-color: #d5eef7 !important; }
+      .timerplus-manually-edited td { background-color: #fff2a8 !important; }
     </style>
   </head>
   <body>
     <h2>⏱ TimerPlus - Complete Timing History</h2>
-    <p><small>All structures in chronological order. Active structure is highlighted in blue.</small></p>
+    <p><small>All structures in chronological order. Active structure is highlighted in blue. Manually edited entries are highlighted in yellow.</small></p>
     <!--<p><input type="button" value="Close" onclick="html.EndModal('TimerPlus_history', 0)" /></p>-->  
 
     <!-- Search Section with Olex2 Native Components -->
@@ -51,15 +52,36 @@
       </div>
     </div>
 
+    <!-- Person filter -->
+    <div class="search-box">
+      <table border='0' cellpadding='0' cellspacing='0'><tr>
+      <td valign='middle'><b> Show only structures of person:</b>&nbsp;</td>
+      <td valign='middle'>
+      $+
+      html.Snippet("gui/snippets/input-combo",
+      "name=TimerPlus_PERSON_FILTER",
+      "items=spy.TimerPlus.get_person_items()",
+      "value=spy.TimerPlus.get_person_filter()",
+      "width=250",
+      "readonly=true",
+      "onchange=spy.TimerPlus.set_person_filter(html.GetValue('~name~'))",
+      )$-
+      </td>
+      </tr></table>
+      <div class="search-hint">Times shown are the selected person's own time on each structure.</div>
+    </div>
+
     <!-- ALL STRUCTURES TABLE -->
     <h3 style="margin-top: 20px; color: #2c3e50;">All Structures</h3>
     <table>
       <tr>
         <th>Molecule Name</th>
         <th>Work Time</th>
+        <th>Model Time</th>
         <th>Refine Time</th>
         <th>Idle Time</th>
-        <th>Wave Function</th>
+        <th>WFN</th>
+        <th>Total WFN</th>
         <th>Last Updated</th>
         <th>Comment</th>
         <th>Edit</th>
