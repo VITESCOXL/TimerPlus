@@ -96,6 +96,7 @@ class TimerPlus(PT):
     OV.registerFunction(self.get_timing_history,True,self.p_name)
     OV.registerFunction(self.get_timing_history_popup,True,self.p_name)
     OV.registerFunction(self.get_filtered_history_popup,True,self.p_name)
+    OV.registerFunction(self.ui_colour,True,self.p_name)
     OV.registerFunction(self.filter_history_display,True,self.p_name)
     OV.registerFunction(self.clear_history_filter,True,self.p_name)
     OV.registerFunction(self.show_search_results,True,self.p_name)
@@ -1314,12 +1315,12 @@ class TimerPlus(PT):
       
       # Highlight current molecule
       manually_edited = data.get('manually_edited_times', False)
-      bg_color = "#fff2a8" if manually_edited else "#e8f4f8" if data['is_current'] else "#ffffff"
+      bg_color = self._panel_row_colour(data['is_current'], manually_edited)
       row_class = " class='timerplus-manually-edited'" if manually_edited else ""
 
       name_link = self._molecule_name_link(mol_name)
       html_rows.append(
-        "<tr%s style='background-color: %s;'>" % (row_class, bg_color) +
+        "<tr%s bgcolor='%s'>" % (row_class, bg_color) +
         "<td width='25%%' style='padding:6px;'>%s</td>" % name_link +
         "<td width='12%%' style='padding:6px; text-align:center;'>%s</td>" % total_work_str +
         "<td width='12%%' style='padding:6px; text-align:center;'>%s</td>" % refine_str +
@@ -1330,6 +1331,67 @@ class TimerPlus(PT):
       )
     
     return "\n".join(html_rows)
+
+  @staticmethod
+  def _theme_colour(var, fallback):
+    """A '#rrggbb' colour the skin publishes as an Olex2 variable, or the
+    fallback when it is missing or malformed."""
+    value = str(OV.GetVar(var, fallback) or '').strip().strip("'\"")
+    if len(value) == 7 and value.startswith('#'):
+      try:
+        int(value[1:], 16)
+        return value.lower()
+      except ValueError:
+        pass
+    return fallback
+
+  @staticmethod
+  def _mix(colour, other, fraction):
+    """colour moved 'fraction' (0..1) of the way towards other."""
+    a = [int(colour[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(other[i:i + 2], 16) for i in (1, 3, 5)]
+    return '#%02x%02x%02x' % tuple(int(round(x + (y - x) * fraction)) for x, y in zip(a, b))
+
+  def _panel_row_colour(self, is_current, manually_edited):
+    """Row colour for TimerPlus tables, taken from the skin so dark skins
+    get dark rows: plain rows use the table colour, the active structure
+    a touch of blue, manually edited ones a touch of yellow. The tints
+    stay close to the table colour, so the skin's text colour remains
+    readable on all of them."""
+    base = self._theme_colour('HtmlTableBgColour', '#ffffff')
+    if manually_edited:
+      return self._mix(base, self._theme_colour('gui.dark_yellow', '#f5b041'), 0.35)
+    if is_current:
+      return self._mix(base, self._theme_colour('gui.blue', '#0080ff'), 0.2)
+    return base
+
+  def ui_colour(self, name):
+    """One colour of the skin for the TimerPlus pages, as '#rrggbb'.
+    The popups use it as $spy.TimerPlus.ui_colour(page) etc., so they
+    follow light and dark skins like the side panel does.
+    Names: page, text, link, table, header, border, muted, accent, note."""
+    page = self._theme_colour('HtmlBgColour', '#ffffff')
+    text = self._theme_colour('HtmlFontColour', '#442244')
+    if name == 'page':
+      return page
+    if name == 'text':
+      return text
+    if name == 'link':
+      return self._theme_colour('HtmlLinkColour', text)
+    if name == 'table':
+      return self._theme_colour('HtmlTableBgColour', '#eaeaea')
+    if name == 'header':
+      return self._theme_colour('HtmlTableGroupHeaderColour', '#dedede')
+    if name == 'border':
+      return self._mix(page, text, 0.3)
+    if name == 'muted':
+      return self._mix(text, page, 0.35)
+    if name == 'accent':
+      return self._theme_colour('gui.blue', '#0080ff')
+    if name == 'note':
+      return self._theme_colour('gui.orange', '#ff8f00')
+    print("TimerPlus: unknown colour name '%s'" % name)
+    return text
 
   def _short_name(self, name, max_len=30):
     """Shorten a long molecule name to 'head...tail', cutting at underscores
@@ -1541,10 +1603,10 @@ class TimerPlus(PT):
         if not d['is_current']:
           d['updated'] = per[n][4] or d['updated']
       if not molecules_to_show:
-        return "<tr><td colspan='10' style='text-align:center;'>No structures recorded for this person.</td></tr>"
+        return "<tr bgcolor='%s'><td colspan='10' align='center'>No structures recorded for this person.</td></tr>" % self.ui_colour('table')
 
     if not molecules_to_show:
-      return "<tr><td colspan='10' style='text-align:center;'>No timing data available.<br/>Load a structure to start tracking.</td></tr>"
+      return "<tr bgcolor='%s'><td colspan='10' align='center'>No timing data available.<br/>Load a structure to start tracking.</td></tr>" % self.ui_colour('table')
     
     html_rows = []
     # Sort by current first, then by last updated
@@ -1566,14 +1628,14 @@ class TimerPlus(PT):
       
       # Highlight current molecule
       manually_edited = data.get('manually_edited_times', False)
-      bg_color = "#fff2a8" if manually_edited else "#e8f4f8" if data['is_current'] else "#ffffff"
+      bg_color = self._panel_row_colour(data['is_current'], manually_edited)
       row_class = " class='timerplus-manually-edited'" if manually_edited else ""
       
       name_link = self._molecule_name_link(mol_name, close_history=True)
       edit_link = self._edit_history_link(mol_name)
       comment = html_lib.escape(str(data.get('comment') or ''))
       html_rows.append(
-        "<tr%s style='background-color: %s;'>" % (row_class, bg_color) +
+        "<tr%s bgcolor='%s'>" % (row_class, bg_color) +
         "<td width='14%%' style='padding:6px;'>%s</td>" % name_link +
         "<td width='7%%' style='padding:6px; text-align:center;'>%s</td>" % total_work_str +
         "<td width='7%%' style='padding:6px; text-align:center;'>%s</td>" % work_str +
@@ -2383,7 +2445,7 @@ class TimerPlus(PT):
     """Get formatted HTML table of timing history filtered by search term"""
     search_term = self._history_search_term.lower().strip()
     if not search_term:
-      return "<tr><td colspan='10' style='text-align:center; color:#666;'>Enter a structure name above and click Search.</td></tr>"
+      return "<tr bgcolor='%s'><td colspan='10' align='center'><font color='%s'>Enter a structure name above and click Search.</font></td></tr>" % (self.ui_colour('table'), self.ui_colour('muted'))
 
     self.check_and_switch_molecule(do_autosave=False)
     
@@ -2464,7 +2526,7 @@ class TimerPlus(PT):
         }
     
     if not molecules_to_show:
-      return "<tr><td colspan='10' style='text-align:center;'>No timing data available.<br/>Load a structure to start tracking.</td></tr>"
+      return "<tr bgcolor='%s'><td colspan='10' align='center'>No timing data available.<br/>Load a structure to start tracking.</td></tr>" % self.ui_colour('table')
     
     html_rows = []
     # Sort by current first, then by last updated
@@ -2482,14 +2544,14 @@ class TimerPlus(PT):
       if search_term in name.lower() or search_term in str(data.get('comment') or '').lower()
     ]
     html_rows.append(
-      "<tr style='background-color: #fff8dc; font-weight: bold;'>" +
-      "<td colspan='10' style='text-align:center; color: #0066cc; padding: 8px;'>" +
+      "<tr bgcolor='%s'>" % self.ui_colour('header') +
+      "<td colspan='10' align='center'><font color='%s'><b>" % self.ui_colour('accent') +
       "Found %d of %d structures matching '%s'" % (len(sorted_molecules), total_count, search_term) +
-      "</td></tr>"
+      "</b></font></td></tr>"
     )
     if not sorted_molecules:
       html_rows.append(
-        "<tr><td colspan='10' style='text-align:center;'>No structures found matching '%s'</td></tr>" % search_term
+        "<tr bgcolor='%s'><td colspan='10' align='center'>No structures found matching '%s'</td></tr>" % (self.ui_colour('table'), search_term)
       )
     
     # Show ALL (no 5-item limit for popup)
@@ -2504,14 +2566,14 @@ class TimerPlus(PT):
       
       # Highlight current molecule
       manually_edited = data.get('manually_edited_times', False)
-      bg_color = "#fff2a8" if manually_edited else "#e8f4f8" if data['is_current'] else "#ffffff"
+      bg_color = self._panel_row_colour(data['is_current'], manually_edited)
       row_class = " class='timerplus-manually-edited'" if manually_edited else ""
       
       name_link = self._molecule_name_link(mol_name, close_search=True)
       edit_link = self._edit_history_link(mol_name)
       comment = html_lib.escape(str(data.get('comment') or ''))
       html_rows.append(
-        "<tr%s style='background-color: %s;'>" % (row_class, bg_color) +
+        "<tr%s bgcolor='%s'>" % (row_class, bg_color) +
         "<td width='14%%' style='padding:6px;'>%s</td>" % name_link +
         "<td width='9%%' style='padding:6px; text-align:center;'>%s</td>" % total_work_str +
         "<td width='9%%' style='padding:6px; text-align:center;'>%s</td>" % work_str +
@@ -2626,13 +2688,13 @@ class TimerPlus(PT):
         
         # Highlight current molecule
         manually_edited = data.get('manually_edited_times', False)
-        bg_color = "#fff2a8" if manually_edited else "#d5eef7" if data['is_current'] else "#ffffff"
+        bg_color = self._panel_row_colour(data['is_current'], manually_edited)
         row_class = " class='timerplus-manually-edited'" if manually_edited else ""
         
         edit_link = self._edit_history_link(mol_name)
         name_link = self._molecule_name_link(mol_name, close_search=True)
         html += (
-          "<tr%s style='background-color: %s; border: 1px solid #bdc3c7;'>" % (row_class, bg_color) +
+          "<tr%s bgcolor='%s'>" % (row_class, bg_color) +
           "<td style='padding: 8px; width: 15%%;'>%s</td>" % name_link +
           "<td style='padding: 8px; text-align: center; width: 9%%;'>%s</td>" % total_work_str +
           "<td style='padding: 8px; text-align: center; width: 9%%;'>%s</td>" % work_str +
