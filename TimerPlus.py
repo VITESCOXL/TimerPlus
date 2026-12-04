@@ -543,10 +543,6 @@ class TimerPlus(PT):
       self.check_and_switch_molecule()
       self.update_timer_vars(push_controls=True)
       self._post_work_time_notification()
-      try:
-        olx.html.Update()
-      except Exception:
-        pass
     except Exception:
       pass
     # if self._refresh_active and self._refresh_interval and self._refresh_interval > 0:
@@ -1041,12 +1037,9 @@ class TimerPlus(PT):
     print("Work time: %.1f" %(self.get_total_work_time()))
     print("Running time: %.1f"  %(self.get_running_time()))
     try:
-      olx.html.Update()
-    except:
-      try:
-        olex.m("html.Update()")
-      except:
-        pass
+      self.update_timer_vars(push_controls=True)
+    except Exception as e:
+      print("TimerPlus: could not update the panel values: %s" % e)
 
   def get_idle_time(self):
     """Get idle time for current molecule"""
@@ -1121,10 +1114,14 @@ class TimerPlus(PT):
       return
     OV.SetVar('TIMER_MOL', mol)
     if push_controls:
-      try:
-        OV.SetControlValue('TIMER_MOL', mol)
-      except Exception:
-        pass
+      # the panel shows only controls: their values are set here, the GUI is
+      # never rebuilt (html.Update) by TimerPlus
+      for ctrl, value in (('TIMER_MOL', mol), ('TIMER_MOL_NAME', mol),
+                          ('TIMER_SESSION', self.get_session_time())):
+        try:
+          OV.SetControlValue(ctrl, value)
+        except Exception:
+          pass  # the panel is not shown
     # Provide current user displayname for the UI
     try:
       user_display = ''
@@ -1196,7 +1193,6 @@ class TimerPlus(PT):
     self.check_and_switch_molecule(do_autosave=False)
     self.update_timer_vars(push_controls=True)
     self._post_work_time_notification()
-    olx.html.Update()
     return "Display refreshed"
   
   def reset_current_timing(self):
@@ -1212,9 +1208,9 @@ class TimerPlus(PT):
       self.current_idle_start = 0
       self._reset_idle_tracking(reset_gui=True)
       try:
-        olx.html.Update()
-      except:
-        pass
+        self.update_timer_vars(push_controls=True)
+      except Exception as e:
+        print("TimerPlus: could not update the panel values: %s" % e)
       return "Timing reset for %s" % mol_name
     return "No structure loaded"
   
@@ -1846,10 +1842,6 @@ class TimerPlus(PT):
         self.set_edit_work(name)
       except Exception:
         pass
-      try:
-        olx.html.Update()
-      except Exception:
-        pass
     except Exception:
       pass
   
@@ -2103,10 +2095,6 @@ class TimerPlus(PT):
         if comment is not None:
           self.molecule_timings[target]['comment'] = str(comment)
         self.save_timing_data([target])
-        try:
-          olx.html.Update()
-        except Exception:
-          pass
         return "Updated comment for %s" % target
 
       # Rename behavior: if user changed molecule name in edit popup,
@@ -2171,9 +2159,9 @@ class TimerPlus(PT):
         rec['last_updated'] = datetime.now().isoformat()
       self.save_timing_data([mol])
       try:
-        olx.html.Update()
-      except Exception:
-        pass
+        self.update_timer_vars(push_controls=True)
+      except Exception as e:
+        print("TimerPlus: could not update the panel values: %s" % e)
       return "Updated %s" % mol
     except Exception as e:
       return "Error updating history: %s" % str(e)
@@ -2316,10 +2304,6 @@ class TimerPlus(PT):
       try:
         # Refresh the live timing values in the main UI as well.
         self.update_timer_vars(push_controls=True)
-      except Exception:
-        pass
-      try:
-        olx.html.Update()
       except Exception:
         pass
       return result
