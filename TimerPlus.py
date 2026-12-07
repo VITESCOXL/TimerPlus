@@ -118,12 +118,17 @@ class TimerPlus(PT):
     OV.registerFunction(self.set_timing_edit_enabled, True, self.p_name)
     OV.registerFunction(self.set_edit_work, True, self.p_name)
     OV.registerFunction(self._prefill_edit_popup, True, self.p_name)
+    OV.registerFunction(self.warning_colour, True, self.p_name)
+    OV.registerFunction(self.muted_colour, True, self.p_name)
+    OV.registerFunction(self.set_time_resolution, True, self.p_name)
     OV.registerFunction(self.open_molecule, True, self.p_name)
     OV.registerFunction(self.open_molecule_from_history, True, self.p_name)
     OV.registerFunction(self.open_molecule_from_search_results, True, self.p_name)
     OV.registerFunction(self._open_molecule_after_search_results, True, self.p_name)
     OV.registerFunction(self._show_search_results_after_history, True, self.p_name)
     OV.registerFunction(self._show_edit_after_history, True, self.p_name)
+    OV.registerFunction(self.import_legacy_timings, True, self.p_name)
+    OV.registerFunction(self.import_legacy_timings_overwrite, True, self.p_name)
     if not from_outside:
       self.setup_gui()
     # END Generated =======================================
@@ -235,7 +240,7 @@ class TimerPlus(PT):
 
   def set_user(self, person_id=''):
     """Select the user ('' = publication contact) and switch the timing entry."""
-    OV.SetParam('TimerPlus.user', str(person_id or '').strip())
+    OV.SetParam('TimerPlus.user', self._resolve_combo_value(person_id, self.get_user_items()))
     try:
       self.check_and_switch_molecule()
       ui = self._get_user_info()
@@ -249,7 +254,7 @@ class TimerPlus(PT):
 
   def set_person_filter(self, person_key=''):
     """Filter the history popup to one person ('' = everyone) and reopen it."""
-    self._person_filter = str(person_key or '').strip()
+    self._person_filter = self._resolve_person_key(person_key)
     try:
       olx.html.Update('TimerPlus_history')
       return
@@ -258,6 +263,42 @@ class TimerPlus(PT):
     if OV.IsPopup('TimerPlus_history'):
       OV.EndModal('TimerPlus_history', 0)
     olx.Schedule(1, "spy.TimerPlus._reopen_history()")
+
+  def _resolve_combo_value(self, value, items, default=''):
+    """Map an editable combo's value to an item key ('label<-key;...').
+    Accepts the key itself or a typed label (any case); unknown -> default."""
+    value = str(value or '').strip()
+    if not value:
+      return default
+    by_label = {}
+    for item in str(items or '').split(';'):
+      label, sep, key = item.partition('<-')
+      if not sep:
+        key = label
+      if value == key:
+        return key
+      by_label[label.strip().lower()] = key
+    return by_label.get(value.lower(), default)
+
+  def set_time_resolution(self, value='minute'):
+    """Set the display resolution from the (editable) combo."""
+    res = self._resolve_combo_value(value, 'Minute<-minute;Second<-second', 'minute')
+    OV.SetParam('TimerPlus.time_resolution', res)
+
+  def _resolve_person_key(self, value):
+    """Map a combo value to a person key. The combo is editable (so it can
+    follow the skin colours), so a typed display name is accepted too;
+    anything unknown falls back to everyone."""
+    value = str(value or '').strip()
+    if not value or value.lower() == 'all persons':
+      return ''
+    by_name = {}
+    for item in self.get_person_items().split(';')[1:]:
+      name, _, key = item.partition('<-')
+      if value == key:
+        return key
+      by_name[name.strip().lower()] = key
+    return by_name.get(value.lower(), '')
 
   def get_person_filter(self):
     return getattr(self, '_person_filter', '')
@@ -467,6 +508,144 @@ class TimerPlus(PT):
       self._save_to_db(self.molecule_timings)
     except Exception as e:
       print("Error saving timing data: %s" % str(e))
+
+  # ------------------------------------------------------------------
+  # Legacy import: per-structure <name>_timer.json files of older versions
+  # ------------------------------------------------------------------
+
+  def _legacy_json_files(self, path):
+    """The legacy timing files at `path`: the file itself, or every
+    *_timer.json below a folder."""
+    if os.path.isfile(path):
+      return [path]
+    found = []
+    for root, _dirs, files in os.walk(path):
+      for fn in files:
+        if fn.lower().endswith('_timer.json'):
+          found.append(os.path.join(root, fn))
+    return sorted(found)
+
+  def _legacy_to_rec(self, data, fn):
+    """Return (key, record) for one legacy JSON dict, or (None, None)."""
+    if not isinstance(data, dict) or 'total_run_time' not in data:
+      return None, None
+    stem = os.path.splitext(os.path.basename(fn))[0]
+    if stem.lower().endswith('_timer'):
+      stem = stem[:-len('_timer')]
+    base = str(data.get('base_sNum') or data.get('sNum') or data.get('name') or stem).strip()
+    if not base:
+      return None, None
+    user = {}
+    for f in self._DB_USER:
+      v = (data.get('user') or {}).get(f)
+      if v not in (None, ''):
+        user[f] = v
+    user.setdefault('source', 'legacy_json')
+    # Same key as check_and_switch_molecule: "<structure> [<user>]"
+    key = str(data.get('name') or base).strip()
+    dname = user.get('displayname')
+    if dname and not key.endswith('[%s]' % dname):
+      key = '%s [%s]' % (base, dname)
+    rec = {'user': user, 'base_sNum': base}
+    for f in self._DB_FIELDS:
+      v = data.get(f)
+      if v is None or f == 'base_sNum':
+        continue
+      if f in self._DB_REAL:
+        try:
+          v = float(v)
+        except Exception:
+          continue
+      elif f == 'manually_edited_times':
+        v = v in (True, 'True', 'true', 1, '1')
+      rec[f] = v
+    if not rec.get('sNumPath') and data.get('folder'):
+      rec['sNumPath'] = data['folder']
+    for f in ('total_work_time', 'total_idle_time', 'total_refine_time', 'total_run_time'):
+      rec.setdefault(f, 0.0)
+    rec.setdefault('uuid', str(uuid.uuid4()))
+    rec.setdefault('last_updated', time.strftime('%Y-%m-%d %H:%M:%S'))
+    return key, rec
+
+  def import_legacy_timings_overwrite(self, path=''):
+    """Legacy import that replaces timings already recorded, after confirmation."""
+    confirmed = OV.Alert(
+      'Import Legacy Timings (Overwrite)',
+      'Structures that already have recorded time will have their timing history '
+      'replaced by the values in the legacy *_timer.json files. This cannot be undone. Continue?',
+      'YN'
+    )
+    if not confirmed or 'Y' not in str(confirmed).upper():
+      return "Import cancelled"
+    return self.import_legacy_timings(path, overwrite='True')
+
+  def import_legacy_timings(self, path='', overwrite='False'):
+    """Import timing records from legacy <name>_timer.json files.
+
+    `path` is one JSON file or a folder searched recursively for *_timer.json;
+    empty opens a folder chooser. A structure that already has recorded time
+    is skipped unless `overwrite` is true. Wave-function times are not
+    imported: they are read from the ORCA logs of the structure.
+    """
+    import json
+    path = str(path or '').strip().strip('"')
+    if not path:
+      try:
+        path = olx.ChooseDir('Folder with TimerPlus *_timer.json files', instance_path) or ''
+      except Exception:
+        path = ''
+      if not path:
+        return "Import cancelled"
+    if not os.path.exists(path):
+      print("TimerPlus: %s does not exist" % path)
+      return "Path not found"
+    overwrite = str(overwrite).strip().lower() in ('true', '1', 'yes')
+
+    # Close the running session first so its time is not lost or overwritten
+    if self.current_molecule and self.current_molecule != "No structure loaded":
+      self.save_current_molecule_timing(reset_idle=False)
+
+    imported, replaced, skipped, failed = [], [], [], []
+    conn = self._db()
+    for fn in self._legacy_json_files(path):
+      try:
+        with open(fn, 'r', encoding='utf-8') as f:
+          key, rec = self._legacy_to_rec(json.load(f), fn)
+        if key is None:
+          failed.append(fn)
+          continue
+        old = self.molecule_timings.get(key)
+        has_time = old is not None and (old.get('total_run_time') or 0) >= 1
+        if has_time and not overwrite:
+          skipped.append(key)
+          continue
+        if old is not None:
+          rec['uuid'] = old.get('uuid') or rec['uuid']
+          conn.execute("DELETE FROM timerplus_person WHERE name = ?", (key,))
+        self.molecule_timings[key] = rec
+        self._add_person_time(key, rec['user'], rec['total_work_time'], rec['total_idle_time'],
+                              rec['total_refine_time'], rec['total_run_time'])
+        (replaced if has_time else imported).append(key)
+      except Exception as e:
+        print("TimerPlus: could not import %s: %s" % (fn, e))
+        failed.append(fn)
+
+    if imported or replaced:
+      # The running session was saved above, so it continues from the imported totals
+      self.save_timing_data()
+      self.update_timer_vars()
+      try:
+        olx.html.Update()
+      except Exception:
+        pass
+    msg = "TimerPlus legacy import: %d imported, %d replaced, %d skipped (already recorded), %d failed" % (
+      len(imported), len(replaced), len(skipped), len(failed))
+    print(msg)
+    for name in skipped:
+      print("  skipped: %s (use overwrite=True to replace)" % name)
+    for fn in failed:
+      print("  failed: %s" % fn)
+    return msg
 
   def _ensure_user_info(self, mol_name, mol_data):
     """Fill in the user of the current molecule if it is still missing."""
@@ -1601,7 +1780,7 @@ class TimerPlus(PT):
       
       # Highlight current molecule
       manually_edited = data.get('manually_edited_times', False)
-      bg_color = "#fff2a8" if manually_edited else "#e8f4f8" if data['is_current'] else "#ffffff"
+      bg_color = self._row_bg_colour(manually_edited, data['is_current'])
       row_class = " class='timerplus-manually-edited'" if manually_edited else ""
 
       name_link = self._molecule_name_link(mol_name)
@@ -1667,6 +1846,45 @@ class TimerPlus(PT):
     command = html_lib.escape(
       "spy.TimerPlus.edit_history_for('%s')" % safe_name, quote=True)
     return "<a href=\"%s\" target=\"Click to add a comment or edit timing\">Edit</a>" % command
+
+  def _theme_colour(self, param, fallback):
+    """Return a skin colour as '#rrggbb', falling back if the param is unset."""
+    try:
+      c = OV.GetParam(param)
+      if c is None:
+        return fallback
+      return c.hexadecimal if hasattr(c, 'hexadecimal') else str(c)
+    except Exception:
+      return fallback
+
+  def _is_dark_theme(self):
+    c = self._theme_colour('gui.html.table_bg_colour', '#ffffff').lstrip('#')
+    try:
+      r, g, b = int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
+    except Exception:
+      return False
+    return (0.299 * r + 0.587 * g + 0.114 * b) < 128
+
+  def muted_colour(self):
+    """Secondary/hint text colour from the skin."""
+    return self._theme_colour('gui.grey', '#666666')
+
+  def error_colour(self):
+    """Error text colour from the skin."""
+    return self._theme_colour('gui.red', '#c0392b')
+
+  def warning_colour(self):
+    """Warning text colour readable on the active skin's background."""
+    return "#f0a050" if self._is_dark_theme() else "#a04000"
+
+  def _row_bg_colour(self, manually_edited, is_current):
+    """Row background that follows the active skin (light or dark)."""
+    dark = self._is_dark_theme()
+    if manually_edited:
+      return "#4a4220" if dark else "#fff2a8"
+    if is_current:
+      return self._theme_colour('gui.html.table_group_header_colour', "#30363f" if dark else "#e8f4f8")
+    return self._theme_colour('gui.html.table_bg_colour', "#20242b" if dark else "#ffffff")
 
   def _short_date(self, updated):
     """'2026-10-05 16:11:17' -> 'Mon 5th Oct, 16:11'; the year is added
@@ -1871,7 +2089,7 @@ class TimerPlus(PT):
       
       # Highlight current molecule
       manually_edited = data.get('manually_edited_times', False)
-      bg_color = "#fff2a8" if manually_edited else "#e8f4f8" if data['is_current'] else "#ffffff"
+      bg_color = self._row_bg_colour(manually_edited, data['is_current'])
       row_class = " class='timerplus-manually-edited'" if manually_edited else ""
       
       name_link = self._molecule_name_link(mol_name, close_history=True)
@@ -1974,6 +2192,21 @@ class TimerPlus(PT):
       return
     self.show_search_results(restore_history=True)
 
+  _TIMING_EDIT_FIELDS = ('EDIT_MOL', 'EDIT_WORK', 'EDIT_REFINE', 'EDIT_IDLE', 'EDIT_RUN')
+
+  def _set_timing_fields_locked(self, locked):
+    """Show the edit popup's name/time fields as locked or editable.
+
+    The fields stay enabled: Windows draws disabled text boxes in its own
+    light grey, ignoring the skin. Locked fields get the skin's muted text
+    colour instead, and update_history_from_popup ignores their values."""
+    colour = self.muted_colour() if locked else self._theme_colour('gui.html.font_colour', '#000000')
+    for name in self._TIMING_EDIT_FIELDS:
+      try:
+        OV.SetControlFG('TimerPlus_history_edit.' + name, colour, check=False)
+      except Exception:
+        pass
+
   def set_timing_edit_enabled(self, state):
     """Require confirmation before enabling edits to timing data or molecule name."""
     enabled = str(state).strip().lower() in ('true', '1', 'yes', 'y')
@@ -1987,15 +2220,17 @@ class TimerPlus(PT):
         enabled = False
         OV.SetControlState('TimerPlus_history_edit.EDIT_TIMING_EDIT', 'false', check=False)
 
-    value = 'True' if enabled else 'False'
-    for name in (
-      'EDIT_MOL',
-      'EDIT_WORK',
-      'EDIT_REFINE',
-      'EDIT_IDLE',
-      'EDIT_RUN',
-    ):
-      OV.SetControlEnabled('TimerPlus_history_edit.' + name, value, check=False)
+    if not enabled:
+      # Put back the stored values in case something was typed while locked
+      try:
+        mol = OV.GetVar('TIMER_ORIG_MOL') or OV.GetVar('TIMER_MOL')
+        comment = olx.html.GetValue('TimerPlus_history_edit.EDIT_COMMENT')
+        self.set_edit_work(mol)  # also resets the comment, so keep the typed one
+        olx.html.SetValue('TimerPlus_history_edit.EDIT_COMMENT', comment)
+        olx.html.SetValue('TimerPlus_history_edit.EDIT_MOL', mol)
+      except Exception:
+        pass
+    self._set_timing_fields_locked(not enabled)
 
   def _initialize_timing_edit_controls(self, mol_name):
     """Restore the timing-edit checkbox state for a previously edited molecule."""
@@ -2003,8 +2238,7 @@ class TimerPlus(PT):
     enabled = bool(rec.get('manually_edited_times', False))
     value = 'true' if enabled else 'false'
     OV.SetControlState('TimerPlus_history_edit.EDIT_TIMING_EDIT', value, check=False)
-    for name in ('EDIT_MOL', 'EDIT_WORK', 'EDIT_REFINE', 'EDIT_IDLE', 'EDIT_RUN'):
-      OV.SetControlEnabled('TimerPlus_history_edit.' + name, 'True' if enabled else 'False', check=False)
+    self._set_timing_fields_locked(not enabled)
 
   def edit_history(self, restore_history=False):
     """Open the edit form popup for timing history."""
@@ -2600,6 +2834,9 @@ class TimerPlus(PT):
         except Exception:
           pass
 
+      if not update_timing and orig_mol:
+        # Locked fields are not saved, so a name typed there must not stick
+        mol_name = orig_mol
       result = self.update_history(mol_name, work, refine, idle, run, orig_mol, comment, update_timing)
       try:
         OV.SetVar('TIMER_MOL', mol_name)
@@ -2700,7 +2937,7 @@ class TimerPlus(PT):
     """Get formatted HTML table of timing history filtered by search term"""
     search_term = self._history_search_term.lower().strip()
     if not search_term:
-      return "<tr><td colspan='10' style='text-align:center; color:#666;'>Enter a structure name above and click Search.</td></tr>"
+      return "<tr><td colspan='10' align='center' style='text-align:center;'><font color='%s'>Enter a structure name above and click Search.</font></td></tr>" % self.muted_colour()
 
     self.check_and_switch_molecule(do_autosave=False)
     
@@ -2798,11 +3035,16 @@ class TimerPlus(PT):
       (name, data) for name, data in sorted_molecules
       if search_term in name.lower() or search_term in str(data.get('comment') or '').lower()
     ]
+    if self._is_dark_theme():
+      banner_bg = self._theme_colour('gui.html.table_group_header_colour', '#30363f')
+      banner_fg = self._theme_colour('gui.html.link_colour', '#70a2ff')
+    else:
+      banner_bg, banner_fg = '#fff8dc', '#0066cc'
     html_rows.append(
-      "<tr style='background-color: #fff8dc; font-weight: bold;'>" +
-      "<td colspan='10' style='text-align:center; color: #0066cc; padding: 8px;'>" +
+      "<tr bgcolor='%s' style='font-weight: bold;'>" % banner_bg +
+      "<td colspan='10' align='center' style='text-align:center; padding: 8px;'><font color='%s'><b>" % banner_fg +
       "Found %d of %d structures matching '%s'" % (len(sorted_molecules), total_count, search_term) +
-      "</td></tr>"
+      "</b></font></td></tr>"
     )
     if not sorted_molecules:
       html_rows.append(
@@ -2821,7 +3063,7 @@ class TimerPlus(PT):
       
       # Highlight current molecule
       manually_edited = data.get('manually_edited_times', False)
-      bg_color = "#fff2a8" if manually_edited else "#e8f4f8" if data['is_current'] else "#ffffff"
+      bg_color = self._row_bg_colour(manually_edited, data['is_current'])
       row_class = " class='timerplus-manually-edited'" if manually_edited else ""
       
       name_link = self._molecule_name_link(mol_name, close_search=True)
@@ -2908,28 +3150,28 @@ class TimerPlus(PT):
       
       if not filtered:
         return (
-          "<h3 style='color: #c0392b; margin-top: 15px;'>🔍 Search Results</h3>" +
-          "<table style='border-collapse: collapse; width: 100%; background-color: #f9f9f9;'>" +
-          "<tr><td colspan='9' style='text-align:center; padding: 15px; color: #c0392b;'>" +
-          "No structures found matching '<b>%s</b>'</td></tr></table>" % search_term
+          "<h3 style='margin-top: 15px;'><font color='%s'>🔍 Search Results</font></h3>" % self.error_colour() +
+          "<table style='border-collapse: collapse; width: 100%%; background-color: %s;'>" % self._theme_colour('gui.html.table_bg_colour', '#f9f9f9') +
+          "<tr><td colspan='9' align='center' style='text-align:center; padding: 15px;'><font color='%s'>" % self.error_colour() +
+          "No structures found matching '<b>%s</b>'</font></td></tr></table>" % search_term
         )
       
       # Build search results HTML
       html = (
-        "<h3 style='color: #0066cc; margin-top: 15px;'>🔍 Search Results</h3>" +
-        "<p style='font-size: 11px; color: #0066cc; margin: 5px 0;'>" +
-        "Found <b>%d</b> structure(s) matching '<b>%s</b>'</p>" % (len(filtered), search_term) +
-        "<table style='border-collapse: collapse; width: 100%; background-color: #f9f9f9;'>" +
-        "<tr style='background-color: #34495e;'>" +
-        "<th style='color: white; padding: 8px; text-align: left;'>Molecule Name</th>" +
-        "<th style='color: white; padding: 8px; text-align: center;'>Work Time</th>" +
-        "<th style='color: white; padding: 8px; text-align: center;'>Model Time</th>" +
-        "<th style='color: white; padding: 8px; text-align: center;'>Refine Time</th>" +
-        "<th style='color: white; padding: 8px; text-align: center;'>Idle Time</th>" +
-        "<th style='color: white; padding: 8px; text-align: center;'>WFN</th>" +
-        "<th style='color: white; padding: 8px; text-align: center;'>Total WFN</th>" +
-        "<th style='color: white; padding: 8px; text-align: center;'>Last Updated</th>" +
-        "<th style='color: white; padding: 8px; text-align: center;'>Edit</th></tr>"
+        "<h3 style='margin-top: 15px;'><font color='%s'>🔍 Search Results</font></h3>" % self._theme_colour('gui.html.link_colour', '#0066cc') +
+        "<p style='font-size: 11px; margin: 5px 0;'><font color='%s'>" % self._theme_colour('gui.html.link_colour', '#0066cc') +
+        "Found <b>%d</b> structure(s) matching '<b>%s</b>'</font></p>" % (len(filtered), search_term) +
+        "<table style='border-collapse: collapse; width: 100%%; background-color: %s;'>" % self._theme_colour('gui.html.table_bg_colour', '#f9f9f9') +
+        "<tr bgcolor='%s'>" % self._theme_colour('gui.html.table_firstcol_colour', '#dedede') +
+        "<th style='padding: 8px; text-align: left;'>Molecule Name</th>" +
+        "<th style='padding: 8px; text-align: center;'>Work Time</th>" +
+        "<th style='padding: 8px; text-align: center;'>Model Time</th>" +
+        "<th style='padding: 8px; text-align: center;'>Refine Time</th>" +
+        "<th style='padding: 8px; text-align: center;'>Idle Time</th>" +
+        "<th style='padding: 8px; text-align: center;'>WFN</th>" +
+        "<th style='padding: 8px; text-align: center;'>Total WFN</th>" +
+        "<th style='padding: 8px; text-align: center;'>Last Updated</th>" +
+        "<th style='padding: 8px; text-align: center;'>Edit</th></tr>"
       )
       
       # Add filtered rows
@@ -2943,7 +3185,7 @@ class TimerPlus(PT):
         
         # Highlight current molecule
         manually_edited = data.get('manually_edited_times', False)
-        bg_color = "#fff2a8" if manually_edited else "#d5eef7" if data['is_current'] else "#ffffff"
+        bg_color = self._row_bg_colour(manually_edited, data['is_current'])
         row_class = " class='timerplus-manually-edited'" if manually_edited else ""
         
         edit_link = self._edit_history_link(mol_name)

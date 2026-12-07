@@ -9,7 +9,7 @@
       td, th { padding: 6px; }
     </style>
   </head>
-  <body>
+  <body bgcolor='$spy.GetParam(gui.html.bg_colour)' text='$spy.GetParam(gui.html.font_colour)' link='$spy.GetParam(gui.html.link_colour)'>
     <h3>Edit Timing</h3>
     <div><b>Comment</b></div>
     $+
@@ -25,11 +25,13 @@
     "name=EDIT_TIMING_EDIT",
     "label=Edit molecule name and timing values",
     "checked=false",
+    "bgcolor=spy.GetParam(gui.html.bg_colour)",
+    "fgcolor=spy.GetParam(gui.html.font_colour)",
     "onclick=spy.TimerPlus.set_timing_edit_enabled(html.GetState('~name~'))"
     )$-
-    <p style="color:#a04000; margin-top:4px;">
+    <p style="margin-top:4px;"><font color='$spy.TimerPlus.warning_colour()'>
       Checking this box lets you overwrite the molecule name and recorded timing values.
-    </p>
+    </font></p>
 
     <!-- Molecule name -->
     $+
@@ -37,7 +39,6 @@
     "name=EDIT_MOL",
     "value=GetVar('TIMER_MOL')",
     "manage=true",
-    "disabled=true",
     "td1=<td width='100%'>"
     )$-
 
@@ -48,7 +49,6 @@
     "name=EDIT_WORK",
     "value=GetVar('TIMER_WORK')",
     "manage=true",
-    "disabled=true",
     "td1=<td width='100%'>"
     )$-
 
@@ -58,7 +58,6 @@
     "name=EDIT_REFINE",
     "value=GetVar('TIMER_REFINE')",
     "manage=true",
-    "disabled=true",
     "td1=<td width='100%'>"
     )$-
 
@@ -68,7 +67,6 @@
     "name=EDIT_IDLE",
     "value=GetVar('TIMER_IDLE')",
     "manage=true",
-    "disabled=true",
     "td1=<td width='100%'>"
     )$-
 
@@ -78,7 +76,6 @@
     "name=EDIT_RUN",
     "value=GetVar('TIMER_RUN')",
     "manage=true",
-    "disabled=true",
     "td1=<td width='100%'>"
     )$-
 
