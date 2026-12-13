@@ -29,6 +29,9 @@
       "name=TIMER_SEARCH_BUTTON",
       "value=Search",
       "width=80",
+      "bgcolor=GetVar(linkButton.bgcolor)",
+      "fgcolor=GetVar(linkButton.fgcolor)",
+      "flat=GetVar(linkButton.flat)",
       "onclick=spy.TimerPlus.filter_history_display()",
       )$-
         </td>
@@ -45,7 +48,9 @@
       "items=spy.TimerPlus.get_person_items()",
       "value=spy.TimerPlus.get_person_filter()",
       "width=250",
-      "readonly=true",
+      "readonly=false",
+      "bgcolor=spy.GetParam(gui.html.input_bg_colour)",
+      "fgcolor=spy.GetParam(gui.html.font_colour)",
       "onchange=spy.TimerPlus.set_person_filter(html.GetValue('~name~'))",
       )$-
       <br><font size='-1' color='$spy.TimerPlus.ui_colour(muted)'>Times shown are the selected person's own time on each structure.</font>
