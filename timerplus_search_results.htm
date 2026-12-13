@@ -3,23 +3,12 @@
   <head>
     <title>TimerPlus Search Results</title>
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
-    <style>
-      body { font-family: Arial, sans-serif; font-size: 12px; margin: 8px; }
-      h2 { color: #2c3e50; margin-bottom: 10px; border-bottom: 2px solid #3498db; padding-bottom: 5px; }
-      table { border-collapse: collapse; width: 100%; background-color: #f9f9f9; }
-      td, th { border: 1px solid #bdc3c7; padding: 8px; }
-      th { background-color: #34495e; color: white; text-align: center; font-weight: bold; }
-      th:first-child { text-align: left; }
-      tr:nth-child(even) td { background-color: #ffffff; }
-      tr:hover td { background-color: #e8f4f8; }
-      .timerplus-manually-edited td { background-color: #fff2a8 !important; }
-    </style>
   </head>
-  <body>
-    <h2>TimerPlus Search Results</h2>
+  <body bgcolor='$spy.TimerPlus.ui_colour(page)' text='$spy.TimerPlus.ui_colour(text)' link='$spy.TimerPlus.ui_colour(link)'>
+    <h2><font color='$spy.TimerPlus.ui_colour(accent)'>TimerPlus Search Results</font></h2>
     <!--<p><input type="button" value="Close" onclick="html.EndModal('TimerPlus_search_results', 0)" /></p>-->
-    <table>
-      <tr>
+    <table width='100%' cellpadding='6' cellspacing='1' bgcolor='$spy.TimerPlus.ui_colour(border)'>
+      <tr bgcolor='$spy.TimerPlus.ui_colour(header)'>
         <th>Molecule Name</th>
         <th>Work Time</th>
         <th>Model Time</th>

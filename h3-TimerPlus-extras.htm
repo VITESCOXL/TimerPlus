@@ -4,7 +4,7 @@
 <!-- #include tool-row-help gui/blocks/tool-row-help.htm;name=TimerPlus; help_ext=TimerPlus-Extras-History;helpTxt=This table lists the last 5 recorded timing totals by structure, excluding the active structure if more than five is recorded. Work is Model plus Refine. Total WFN sums runtimes from all WFN jobs and backup folders.;1; -->
   <td>
     <table width='100%' border='0' cellpadding='4' cellspacing='0'>
-      <tr style='background-color: #f0f0f0;'>
+      <tr bgcolor='$GetVar(HtmlTableGroupHeaderColour)'>
         <td width='25%' style='padding:6px; text-align:center;'><b>Molecule</b></td>
         <td width='12%' style='padding:6px; text-align:center;'><b>Work</b></td>
         <td width='12%' style='padding:6px; text-align:center;'><b>Refine</b></td>
@@ -29,6 +29,28 @@
   </td>
 <!-- #include row_table_off gui\blocks\row_table_off.htm;1; -->
 
+<!-- #include tool-row-help gui/blocks/tool-row-help.htm;name=TimerPlus; help_ext=TimerPlus-Extras-Import;helpTxt=Imports timing totals from the *_timer.json files written by older TimerPlus versions. Choose a folder; it is searched recursively. Structures that already have recorded time are skipped.;1; -->
+
+  <td ALIGN='center'>
+    $+
+    html.Snippet(GetVar(default_link),
+        "value=Import Legacy Timings",
+    "onclick=spy.TimerPlus.import_legacy_timings()",
+    )$-
+  </td>
+<!-- #include row_table_off gui\blocks\row_table_off.htm;1; -->
+
+<!-- #include tool-row-help gui/blocks/tool-row-help.htm;name=TimerPlus; help_ext=TimerPlus-Extras-Import-Overwrite;helpTxt=Same as the import above, but structures that already have recorded time are replaced by the values from the *_timer.json files. You are asked to confirm first. This cannot be undone.;1; -->
+
+  <td ALIGN='center'>
+    $+
+    html.Snippet(GetVar(default_link),
+    "value=Import Legacy Timings - Overwrite",
+    "onclick=spy.TimerPlus.import_legacy_timings_overwrite()",
+    )$-
+  </td>
+<!-- #include row_table_off gui\blocks\row_table_off.htm;1; -->
+
 <!-- #include tool-row-help gui/blocks/tool-row-help.htm;name=TimerPlus; help_ext=TimerPlus-Extras-Resolution;helpTxt=Choose whether displayed timing values are rounded to minutes or shown to the nearest second. This changes display precision, not the underlying timing data.;1; -->
 
   <td >
@@ -41,8 +63,10 @@
     "items=Minute<-minute;Second<-second",
     "value=spy.GetParam('TimerPlus.time_resolution')",
     "width=130",
-    "readonly=true",
-    "onchange=spy.SetParam('TimerPlus.time_resolution',html.GetValue('~name~'))>>html.Update()",
+    "readonly=false",
+    "bgcolor=spy.GetParam(gui.html.input_bg_colour)",
+    "fgcolor=spy.GetParam(gui.html.font_colour)",
+    "onchange=spy.TimerPlus.set_time_resolution(html.GetValue('~name~'))>>spy.TimerPlus.update_timer_vars()",
     )$-
       </td>
     </tr></table>
@@ -61,8 +85,10 @@
     "items=spy.TimerPlus.get_user_items()",
     "value=spy.GetParam('TimerPlus.user')",
     "width=180",
-    "readonly=true",
-    "onchange=spy.TimerPlus.set_user(html.GetValue('~name~'))>>html.Update()",
+    "readonly=false",
+    "bgcolor=spy.GetParam(gui.html.input_bg_colour)",
+    "fgcolor=spy.GetParam(gui.html.font_colour)",
+    "onchange=spy.TimerPlus.set_user(html.GetValue('~name~'))",
     )$-
       </td>
     </tr></table>

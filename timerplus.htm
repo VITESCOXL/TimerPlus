@@ -7,16 +7,29 @@
 
 <!-- #include tool-row-help gui/blocks/tool-row-help.htm;name=TimerPlus; help_ext=TimerPlus-Overview;helpTxt=Shows the active structure, current session time, and recorded user. Refresh updates the displayed totals. History opens the searchable timing history for all structures.;1; -->
 
+  <!-- controls, not text: TimerPlus sets their values and never rebuilds the GUI -->
   <td ALIGN='left' width='25%' style='padding:4px;'>
-    <b>Session:</b> $spy.TimerPlus.get_session_time()
+    <b>Session:</b>
+    <snippet src="gui/snippets/input-label"
+      name="TIMER_SESSION"
+      halign="left"
+      value="spy.TimerPlus.get_session_time()"/>
   </td>
 
   <td ALIGN='left' width='25%' style='padding:4px;'>
-    <b>Molecule:</b> $spy.TimerPlus.get_molecule_name()
+    <b>Molecule:</b>
+    <snippet src="gui/snippets/input-label"
+      name="TIMER_MOL_NAME"
+      halign="left"
+      value="spy.TimerPlus.get_molecule_name()"/>
   </td>
 
   <td ALIGN='left' width='25%' style='padding:4px;'>
-    <b>User:</b> $GetVar(TIMER_USER)
+    <b>User:</b>
+    <snippet src="gui/snippets/input-label"
+      name="TIMER_USER"
+      halign="left"
+      value="GetVar(TIMER_USER)"/>
   </td>
 
   <td ALIGN='center' width='25%' style='padding:4px;'>
