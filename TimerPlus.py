@@ -555,11 +555,27 @@ class TimerPlus(PT):
     self._sample_pointer_activity()
     self._schedule_activity_sample()
 
+  @staticmethod
+  def _schedule_quietly(seconds, command):
+    """olx.Schedule without the '@py: Schedule' line in Olex2's log (py.LogLevel
+    off for this one call); the sampling runs every few seconds."""
+    try:
+      level = olx.py.LogLevel()
+    except (AttributeError, RuntimeError):
+      level = None  # an Olex2 without it: schedule as before
+    if level is not None:
+      olx.py.LogLevel('')
+    try:
+      olx.Schedule(seconds, command)
+    finally:
+      if level is not None:
+        olx.py.LogLevel(level or '')
+
   def _schedule_activity_sample(self):
     if not self._activity_tracking_active:
       return
     try:
-      olx.Schedule(self._activity_interval, "spy.TimerPlus._track_mouse_activity()")
+      self._schedule_quietly(self._activity_interval, "spy.TimerPlus._track_mouse_activity()")
     except Exception as e:
       self._activity_tracking_active = False
       print("TimerPlus: could not schedule mouse activity tracking: %s" % e)
